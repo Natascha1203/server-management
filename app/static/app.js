@@ -4,7 +4,7 @@ const SERVER_APPROVAL_HEADERS = ['序列号', '品牌', '型号', 'CPU型号', '
 const RACK_REVIEW_FILTER_FIELDS = ['序列号', '客户id', '客户名称', '所在机房'];
 // 回收站快照的筛选字段 = 服务器表全部列 + 删除元信息；与正式表/上下架请求一样按字段多选、条件「与」匹配
 const TRASH_EXTRA_FILTER_FIELDS = ['删除原因', '删除人', '删除时间'];
-const state = { entity: 'cabinets', records: [], meta: null, editing: null, pendingEditing: null, rackEditing: null, rackRequestStatus: 'pending', status: 'pending', reviewMode: 'allocation', stats: null, filters: [], sorts: [], reviewFilters: [], rackRequestFilters: [], changes: [], rackRequests: [], rackApprovalOptions: { rooms: [] }, rackSlotPick: {}, rackRequestExpanded: [], rackReviewExpanded: [], systemUsers: [], customerOptions: [], fieldOptions: {}, fieldOptionsAdmin: null, attachmentMap: {}, attachmentCounts: {}, attachmentModalSerial: '', trash: [], trashFilters: [], trashExpanded: [], trashCanManage: true, trashCanEdit: true, snapshots: [] };
+const state = { entity: 'cabinets', records: [], meta: null, editing: null, pendingEditing: null, rackEditing: null, rackRequestStatus: 'pending', status: 'pending', reviewMode: 'allocation', stats: null, filters: [], sorts: [], reviewFilters: [], rackRequestFilters: [], changes: [], rackRequests: [], rackApprovalOptions: { rooms: [] }, rackSlotPick: {}, rackRequestExpanded: [], rackReviewExpanded: [], systemUsers: [], customerOptions: [], fieldOptions: {}, fieldOptionsAdmin: null, attachmentMap: {}, attachmentCounts: {}, attachmentModalSerial: '', trash: [], trashFilters: [], trashExpanded: [], trashCanManage: true, trashCanEdit: true, snapshots: [], statsFilters: { room: [], cabinet: [], serial: [], client: [] }, statsRegex: { room: false, cabinet: false, serial: false, client: false }, statsSelected: [], statsVisible: [] };
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 
@@ -1852,9 +1852,15 @@ function rackSubmitterCard(item) {
   return `<article class="review-card rack-request-card">${head}${body}</article>`;
 }
 
+function hasTextSelection() {
+  const sel = window.getSelection?.();
+  return !!(sel && !sel.isCollapsed && sel.toString().trim());
+}
+
 function bindExpandToggles(selector, listKey) {
   $$(selector).forEach(head => {
     head.onclick = () => {
+      if (hasTextSelection()) return;
       const id = head.dataset.rackExpandId;
       const body = head.parentElement.querySelector('.rack-request-body');
       const caret = head.querySelector('.rack-caret');
@@ -2267,6 +2273,7 @@ function refreshTrashBadge() {
 function bindTrashActions() {
   $$('#trashList [data-trash-expand-id]').forEach(head => {
     head.onclick = () => {
+      if (hasTextSelection()) return;
       const id = head.dataset.trashExpandId;
       const body = head.parentElement.querySelector('.rack-request-body');
       const caret = head.querySelector('.rack-caret');
@@ -3195,50 +3202,135 @@ function statsMark(text, q) {
   return safe.replace(new RegExp(needle, 'ig'), m => `<mark>${m}</mark>`);
 }
 
-/* ==== 机柜统计：属性组合筛选（机房 / 机柜 / 序列号 / 客户名，条件之间为「与」） ==== */
+/* ==== 机柜统计：多值 / 正则筛选（同类多值为「或」，不同类为「与」） ==== */
+
+const STATS_FILTER_FIELDS = ['room', 'cabinet', 'serial', 'client'];
+const STATS_FILTER_LABELS = { room: '机房', cabinet: '机柜', serial: '序列号', client: '客户名' };
+const STATS_FILTER_INPUTS = { room: '#sfRoom', cabinet: '#sfCabinet', serial: '#sfSerial', client: '#sfClient' };
+const STATS_FILTER_CHIPS = { room: '#sfRoomChips', cabinet: '#sfCabinetChips', serial: '#sfSerialChips', client: '#sfClientChips' };
 
 function statsFilterValues() {
-  return {
-    room: ($('#sfRoom')?.value || '').trim(),
-    cabinet: ($('#sfCabinet')?.value || '').trim(),
-    serial: ($('#sfSerial')?.value || '').trim(),
-    client: ($('#sfClient')?.value || '').trim(),
-  };
+  return state.statsFilters;
 }
 
 function statsFilterActive(f) {
-  return Boolean(f && (f.room || f.cabinet || f.serial || f.client));
+  const filters = f || state.statsFilters;
+  return STATS_FILTER_FIELDS.some(key => (filters[key] || []).length > 0)
+    || STATS_FILTER_FIELDS.some(key => Boolean(statsPendingValue(key)));
 }
 
 function statsFilterKeywords(f) {
-  return [f.room, f.cabinet, f.serial, f.client].map(x => String(x || '').trim()).filter(Boolean);
+  const filters = f || state.statsFilters;
+  return STATS_FILTER_FIELDS
+    .filter(key => !state.statsRegex[key])
+    .flatMap(key => filters[key] || [])
+    .filter(item => !statsValueIsPattern(item));
+}
+
+// 正则语法记号：分组、字符类、锚点、量词、转义等。出现任意一个就按纯正则解释。
+const STATS_REGEX_SYNTAX = /[\\[\](){}|^$+]/;
+const STATS_GLOB_CHARS = /[*?]/;
+
+// 通配符 → 正则：* 任意串、? 任意单字；已写成 .* 的不重复转换
+function statsGlobToRegex(pattern) {
+  const text = String(pattern ?? '');
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\\') {
+      out += ch + (text[i + 1] || '');
+      i += 1;
+    } else if (ch === '*') {
+      out += out.endsWith('.') ? '*' : '.*';
+    } else if (ch === '?') {
+      out += '.';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+// 正则模式下兼容通配符直觉：D1* → D1.*（纯正则里的 * 只能重复前一个字符，容易踩坑）
+function statsRegexSource(pattern) {
+  const text = String(pattern ?? '').trim();
+  if (!text || STATS_REGEX_SYNTAX.test(text) || !STATS_GLOB_CHARS.test(text)) return text;
+  return statsGlobToRegex(text);
+}
+
+function statsRegexTest(value, pattern) {
+  try {
+    return new RegExp(statsRegexSource(pattern), 'i').test(String(value ?? ''));
+  } catch {
+    return String(value ?? '').toLowerCase().includes(String(pattern).toLowerCase());
+  }
+}
+
+// 带通配符 / 正则语法的输入，即使没开 .* 也按模式匹配
+const STATS_PATTERN_SYNTAX = /[*?.[\]{}()|^$+\\]/;
+
+function statsPendingValue(key) {
+  if (state._statsPending && Object.prototype.hasOwnProperty.call(state._statsPending, key)) {
+    return state._statsPending[key];
+  }
+  return String($(STATS_FILTER_INPUTS[key])?.value ?? '').trim();
+}
+
+// 每轮渲染前快照输入框文本，避免在逐槽位匹配里反复查 DOM
+function statsPendingRefresh() {
+  const pending = {};
+  STATS_FILTER_FIELDS.forEach(key => {
+    pending[key] = String($(STATS_FILTER_INPUTS[key])?.value ?? '').trim();
+  });
+  state._statsPending = pending;
+  return pending;
+}
+
+// 已提交的标签 + 输入框里还没回车的文本合并，实现「输入即筛」
+function statsFieldValues(key) {
+  const list = (state.statsFilters[key] || []).slice();
+  const pending = statsPendingValue(key);
+  if (pending && !list.includes(pending)) list.push(pending);
+  return list;
+}
+
+function statsValueIsPattern(value) {
+  return STATS_PATTERN_SYNTAX.test(String(value ?? ''));
+}
+
+function statsFieldMatches(value, key) {
+  const values = statsFieldValues(key);
+  if (!values.length) return true;
+  const text = String(value ?? '');
+  // 开正则是全字段强制；未开时，只要输入本身带通配/正则语法也按模式匹配（省得先点 .*）
+  return values.some(item => (state.statsRegex[key] || statsValueIsPattern(item))
+    ? statsRegexTest(text, item)
+    : text.toLowerCase().includes(String(item).toLowerCase()));
 }
 
 function statsServerMatches(server, f) {
-  if (f.serial && !String(server['序列号'] || '').toLowerCase().includes(f.serial.toLowerCase())) return false;
-  if (f.client && !String(server['客户名称'] || '').toLowerCase().includes(f.client.toLowerCase())) return false;
-  return true;
+  return statsFieldMatches(server['序列号'], 'serial') && statsFieldMatches(server['客户名称'], 'client');
 }
 
 function statsSlotMatches(slot, f) {
-  if (!f.serial && !f.client) return true;
+  const hasSerial = statsFieldValues('serial').length > 0;
+  const hasServerFilter = hasSerial || statsFieldValues('client').length > 0;
+  if (!hasServerFilter) return true;
   if ((slot.servers || []).some(v => statsServerMatches(v, f))) return true;
-  return Boolean(f.serial && String(slot.pending_server || '').toLowerCase().includes(f.serial.toLowerCase()));
+  return hasSerial && statsFieldMatches(slot.pending_server || '', 'serial');
 }
 
 function statsSlotView(slot, f) {
-  if (!f.serial && !f.client) return slot;
+  if (!statsFieldValues('serial').length && !statsFieldValues('client').length) return slot;
   return { ...slot, servers: (slot.servers || []).filter(v => statsServerMatches(v, f)) };
 }
 
 function statsRoomMatches(room, f) {
-  if (!f.room) return true;
-  return String(room.name || '未指定机房').toLowerCase().includes(f.room.toLowerCase());
+  return statsFieldMatches(room.name || '未指定机房', 'room');
 }
 
 function statsCabinetMatches(cabinet, f) {
-  if (f.cabinet && !String(cabinet.name || '').toLowerCase().includes(f.cabinet.toLowerCase())) return false;
-  return true;
+  return statsFieldMatches(cabinet.name || '未分配机柜', 'cabinet');
 }
 
 function statsRoomsOf(stats) {
@@ -3247,14 +3339,11 @@ function statsRoomsOf(stats) {
 
 function renderStatsFilterOptions() {
   const d = state.stats;
-  const roomInput = $('#sfRoom');
-  if (!d || !roomInput) return;
+  if (!d || !$('#sfRoomList')) return;
+  statsPendingRefresh();
   const rooms = statsRoomsOf(d);
-  const roomQuery = String(roomInput.value || '').trim().toLowerCase();
-  const visibleRooms = roomQuery
-    ? rooms.filter(r => String(r.name || '未指定机房').toLowerCase().includes(roomQuery))
-    : rooms;
-  // 机房 / 机柜均为可搜索输入框：候选由当前数据派生，机柜候选跟随机房输入收敛
+  // 机房候选始终列出全部；机柜候选跟随机房筛选收敛
+  const visibleRooms = rooms.filter(r => statsFieldMatches(r.name || '未指定机房', 'room'));
   $('#sfRoomList').innerHTML = rooms
     .map(r => `<option value="${esc(r.name || '未指定机房')}">${esc(r.name || '未指定机房')}</option>`).join('');
 
@@ -3280,12 +3369,14 @@ function renderStatsFilterSummary(f, hits) {
   const el = $('#sfSummary');
   if (!el) return;
   if (!statsFilterActive(f)) { el.textContent = ''; return; }
-  const labels = [
-    f.room ? `机房：${f.room}` : '',
-    f.cabinet ? `机柜：${f.cabinet}` : '',
-    f.serial ? `序列号：${f.serial}` : '',
-    f.client ? `客户名：${f.client}` : '',
-  ].filter(Boolean);
+  const labels = STATS_FILTER_FIELDS
+    .map(key => {
+      const values = statsFieldValues(key);
+      if (!values.length) return '';
+      const pattern = state.statsRegex[key] || values.some(statsValueIsPattern);
+      return `${STATS_FILTER_LABELS[key]}：${values.join('、')}${pattern ? '（模式匹配）' : ''}`;
+    })
+    .filter(Boolean);
   el.textContent = `筛选中 ${labels.join(' 与 ')} · 命中 ${hits} 台服务器`;
 }
 
@@ -3305,7 +3396,15 @@ function groupCabinetsByRoom(cabinets) {
   return rooms;
 }
 
-function renderStatCabinet(cabinet, slots, q) {
+function statsPickKey(room, name) {
+  return `${room}\n${name}`;
+}
+
+function statsSelectedKeys() {
+  return new Set((state.statsSelected || []).map(item => statsPickKey(item.room, item.name)));
+}
+
+function renderStatCabinet(cabinet, slots, q, selectedKeys) {
   const slotHtml = slots.map(slot => {
     const status = slotStatusText(slot);
     const pending = slot.pending_server
@@ -3324,18 +3423,24 @@ function renderStatCabinet(cabinet, slots, q) {
       : slot.pending_change_id ? ` data-change-id="${esc(slot.pending_change_id)}"` : '';
     return `<div class="slot ${esc(slot.status || 'free')}${swapClass}" data-slot="${esc(slot.slot)}" data-status="${esc(slot.status || 'free')}"${ref} title="双击进入编辑 / 交换"><div class="slot-title"><b>第 ${statsMark(slot.slot, q)} 行</b><span>${esc(status)}</span></div>${servers}${pending}</div>`;
   }).join('');
-  return `<article class="cabinet"><div class="cabinet-head"><b>${statsMark(cabinet.name || '未分配机柜', q)}</b><small>${statsMark(cabinet.room || '未指定机房', q)} · ${esc(cabinet.rack_range || (cabinet.slots || []).length + ' 行')}</small></div><div class="slots">${slotHtml}</div></article>`;
+  const roomName = cabinet.room || '未指定机房';
+  const cabinetName = cabinet.name || '未分配机柜';
+  const checked = selectedKeys && selectedKeys.has(statsPickKey(roomName, cabinetName));
+  return `<article class="cabinet${checked ? ' selected' : ''}"><div class="cabinet-head"><label class="cabinet-pick" title="勾选该机柜用于导出"><input type="checkbox" data-stats-pick data-pick-room="${esc(roomName)}" data-pick-cabinet="${esc(cabinetName)}"${checked ? ' checked' : ''}></label><b>${statsMark(cabinet.name || '未分配机柜', q)}</b><small>${statsMark(cabinet.room || '未指定机房', q)} · ${esc(cabinet.rack_range || (cabinet.slots || []).length + ' 行')}</small></div><div class="slots">${slotHtml}</div></article>`;
 }
 
 function renderStats() {
   const d = state.stats;
   if (!d) return;
+  statsPendingRefresh();
   $('#statCards').innerHTML = [['机柜数量', d.summary.cabinet_count], ['服务器数量', d.summary.server_count], ['客户数量', d.summary.client_count]]
     .map(x => `<div class="stat-card"><small>${x[0]}</small><b>${x[1]}</b></div>`).join('');
   const f = statsFilterValues();
   const active = statsFilterActive(f);
   const keywords = statsFilterKeywords(f);
   const rooms = statsRoomsOf(d);
+  const selectedKeys = statsSelectedKeys();
+  const visibleCabinets = [];
   let hits = 0;
   const html = rooms.map(room => {
     if (!statsRoomMatches(room, f)) return '';
@@ -3347,15 +3452,28 @@ function renderStats() {
         .map(slot => statsSlotView(slot, f));
       if (!slots.length) return;
       slots.forEach(slot => { hits += (slot.servers || []).length; });
-      cards.push(renderStatCabinet(cabinet, slots, keywords));
+      visibleCabinets.push({ room: room.name || '未指定机房', name: cabinet.name || '未分配机柜' });
+      cards.push(renderStatCabinet(cabinet, slots, keywords, selectedKeys));
     });
     if (!cards.length) return '';
     const total = room.slot_total ?? (room.cabinets || []).reduce((sum, c) => sum + (c.slots || []).length, 0);
     const occupied = room.slot_occupied ?? (room.cabinets || []).reduce((sum, c) => sum + (c.slots || []).filter(s => s.status && s.status !== 'free').length, 0);
     return `<section class="room-block"><div class="room-head"><h3>${statsMark(room.name || '未指定机房', keywords)}</h3><span>${room.cabinet_count ?? cards.length} 个机柜 · 占用 ${occupied}/${total} 机位</span></div><div class="cabinet-grid">${cards.join('')}</div></section>`;
   }).join('');
-  $('#cabinetGrid').innerHTML = html || `<div class="card empty">${active ? '没有符合筛选条件的机位' : '暂无机柜数据'}</div>`;
+  state.statsVisible = visibleCabinets;
+  // 空结果时把实际生效的模式回显出来，方便判断是正则/通配符写得不对
+  const patternHints = STATS_FILTER_FIELDS
+    .map(key => {
+      const values = statsFieldValues(key).filter(item => state.statsRegex[key] || statsValueIsPattern(item));
+      if (!values.length) return '';
+      return `${STATS_FILTER_LABELS[key]}：${values.map(v => `${v} → ${statsRegexSource(v)}`).join('、')}`;
+    })
+    .filter(Boolean);
+  $('#cabinetGrid').innerHTML = html || `<div class="card empty">${active
+    ? `没有符合筛选条件的机位${patternHints.length ? `<div class="empty-hint">模式匹配口径：${esc(patternHints.join('；'))}</div>` : ''}`
+    : '暂无机柜数据'}</div>`;
   renderStatsFilterSummary(f, hits);
+  updateStatsToolbar();
   bindStatsInteractions();
 }
 
@@ -3408,6 +3526,139 @@ function handleStatsSlotDblClick(el) {
   toast('该机位当前空闲');
 }
 
+function updateStatsToolbar() {
+  const info = $('#sfSelectedInfo');
+  if (!info) return;
+  info.innerHTML = `已选 <b>${(state.statsSelected || []).length}</b> 个机柜 · 当前筛选结果 ${(state.statsVisible || []).length} 个`;
+}
+
+function syncStatsSelectionUI() {
+  const keys = statsSelectedKeys();
+  $$('#cabinetGrid [data-stats-pick]').forEach(input => {
+    const checked = keys.has(statsPickKey(input.dataset.pickRoom, input.dataset.pickCabinet));
+    input.checked = checked;
+    input.closest('.cabinet')?.classList.toggle('selected', checked);
+  });
+  updateStatsToolbar();
+}
+
+function selectVisibleStats() {
+  const keys = statsSelectedKeys();
+  (state.statsVisible || []).forEach(item => {
+    const key = statsPickKey(item.room, item.name);
+    if (!keys.has(key)) {
+      keys.add(key);
+      state.statsSelected.push(item);
+    }
+  });
+  syncStatsSelectionUI();
+}
+
+function clearStatsSelection() {
+  state.statsSelected = [];
+  syncStatsSelectionUI();
+}
+
+async function exportStatsCabinets(cabinets, button) {
+  if (!cabinets || !cabinets.length) {
+    toast('没有可导出的机柜', true);
+    return;
+  }
+  const oldText = button ? button.textContent : '';
+  if (button) {
+    button.disabled = true;
+    button.textContent = '导出中…';
+  }
+  try {
+    const response = await fetch('/api/statistics/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cabinets }),
+    });
+    if (!response.ok) {
+      let data = {};
+      try { data = await response.json(); } catch {}
+      throw new Error(data.error || '导出失败');
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename\*=UTF-8''([^;]+)|filename="?([^"]+)"?/);
+    const name = decodeURIComponent(match?.[1] || match?.[2] || '机柜落位图.xlsx');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast(`已导出 ${cabinets.length} 个机柜`);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = oldText;
+    }
+  }
+}
+
+function renderStatsChips() {
+  STATS_FILTER_FIELDS.forEach(key => {
+    const box = $(STATS_FILTER_CHIPS[key]);
+    if (box) {
+      box.innerHTML = (state.statsFilters[key] || []).map((value, index) => {
+        const pattern = Boolean(state.statsRegex[key]) || statsValueIsPattern(value);
+        const source = pattern ? statsRegexSource(value) : '';
+        const title = source && source !== value ? `${value} → 模式匹配 ${source}` : value;
+        return `<span class="sf-chip${pattern ? ' regex' : ''}" title="${esc(title)}"><span class="sf-chip-text">${esc(value)}</span><button type="button" class="sf-chip-remove" data-sf-remove="${key}" data-sf-index="${index}" title="移除">×</button></span>`;
+      }).join('');
+    }
+    const input = $(STATS_FILTER_INPUTS[key]);
+    input?.closest('.sf-multi')?.classList.toggle('regex', Boolean(state.statsRegex[key]));
+  });
+  $$('.sf-regex').forEach(button => {
+    const active = Boolean(state.statsRegex[button.dataset.sfRegex]);
+    button.classList.toggle('active', active);
+    button.title = active
+      ? '正在按正则 / 通配符匹配（* 任意串、? 单字），点击切回普通包含匹配'
+      : '切换正则匹配（* ? 通配符可用）';
+  });
+}
+
+function addStatsFilterValue(key, raw) {
+  const input = $(STATS_FILTER_INPUTS[key]);
+  const values = String(raw ?? input?.value ?? '').split(/[,，]/).map(value => value.trim()).filter(Boolean);
+  if (!values.length) return;
+  if (state.statsRegex[key]) {
+    for (const value of values) {
+      const source = statsRegexSource(value);
+      try {
+        new RegExp(source);
+      } catch {
+        toast(`正则表达式无效：${value}`, true);
+        return;
+      }
+      // 通配符被转换时给出口径提示，避免和纯正则结果混淆
+      if (source !== value) toast(`${value} 按通配符匹配：${source}`);
+    }
+  }
+  const list = state.statsFilters[key] || (state.statsFilters[key] = []);
+  values.forEach(value => { if (!list.includes(value)) list.push(value); });
+  if (input) input.value = '';
+  renderStatsChips();
+  renderStatsFilterOptions();
+  if (state.stats) renderStats();
+}
+
+function removeStatsFilterValue(key, index) {
+  const list = state.statsFilters[key] || [];
+  list.splice(index, 1);
+  renderStatsChips();
+  renderStatsFilterOptions();
+  if (state.stats) renderStats();
+}
+
 function bindStatsInteractions() {
   $$('#cabinetGrid .server.clickable').forEach(el => {
     el.onclick = event => {
@@ -3418,27 +3669,91 @@ function bindStatsInteractions() {
   $$('#cabinetGrid .slot').forEach(el => {
     el.ondblclick = () => handleStatsSlotDblClick(el);
   });
+  $$('#cabinetGrid [data-stats-pick]').forEach(input => {
+    input.onchange = () => {
+      const item = { room: input.dataset.pickRoom, name: input.dataset.pickCabinet };
+      const key = statsPickKey(item.room, item.name);
+      state.statsSelected = (state.statsSelected || []).filter(x => statsPickKey(x.room, x.name) !== key);
+      if (input.checked) state.statsSelected.push(item);
+      input.closest('.cabinet')?.classList.toggle('selected', input.checked);
+      updateStatsToolbar();
+    };
+  });
 }
 
 function bindStatsFilters() {
   const roomInput = $('#sfRoom');
   if (!roomInput) return;
-  // 机房输入变化 → 机柜候选随机房收敛，并即时筛选
-  const applyRoom = () => { renderStatsFilterOptions(); if (state.stats) renderStats(); };
-  roomInput.oninput = applyRoom;
-  roomInput.onchange = applyRoom;
-  ['#sfCabinet', '#sfSerial', '#sfClient'].forEach(selector => {
-    const el = $(selector);
-    if (el) el.oninput = () => state.stats && renderStats();
+  STATS_FILTER_FIELDS.forEach(key => {
+    const input = $(STATS_FILTER_INPUTS[key]);
+    if (!input) return;
+    // 输入即筛：未回车的文本也参与过滤，正则/通配符随打随生效
+    input.addEventListener('input', () => {
+      if (!state.stats) return;
+      if (key === 'room') renderStatsFilterOptions();
+      renderStats();
+    });
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+        event.preventDefault();
+        addStatsFilterValue(key, input.value);
+      } else if (event.key === 'Backspace' && !input.value && (state.statsFilters[key] || []).length) {
+        state.statsFilters[key].pop();
+        renderStatsChips();
+        if (state.stats) renderStats();
+      }
+    });
+    // 失焦提交延后一帧，避免点击机柜勾选框时被重渲染打断
+    input.addEventListener('blur', () => {
+      const pending = input.value.trim();
+      if (pending) setTimeout(() => { if (input.value.trim()) addStatsFilterValue(key, input.value); }, 0);
+    });
+    input.addEventListener('change', () => { if (input.value.trim()) addStatsFilterValue(key, input.value); });
+  });
+  $$('.sf-chips').forEach(box => {
+    box.onclick = event => {
+      const button = event.target.closest('[data-sf-remove]');
+      if (!button) return;
+      removeStatsFilterValue(button.dataset.sfRemove, Number(button.dataset.sfIndex));
+    };
+  });
+  $$('.sf-regex').forEach(button => {
+    button.onclick = () => {
+      const key = button.dataset.sfRegex;
+      state.statsRegex[key] = !state.statsRegex[key];
+      renderStatsChips();
+      renderStatsFilterOptions();
+      if (state.stats) renderStats();
+    };
   });
   $('#sfReset').onclick = () => {
-    ['#sfRoom', '#sfCabinet', '#sfSerial', '#sfClient'].forEach(selector => {
-      const el = $(selector);
-      if (el) el.value = '';
+    STATS_FILTER_FIELDS.forEach(key => {
+      state.statsFilters[key] = [];
+      state.statsRegex[key] = false;
+      const input = $(STATS_FILTER_INPUTS[key]);
+      if (input) input.value = '';
     });
+    renderStatsChips();
     renderStatsFilterOptions();
     if (state.stats) renderStats();
   };
+  if ($('#sfSelectVisible')) $('#sfSelectVisible').onclick = selectVisibleStats;
+  if ($('#sfClearSelected')) $('#sfClearSelected').onclick = clearStatsSelection;
+  if ($('#sfExportSelected')) $('#sfExportSelected').onclick = () => {
+    if (!(state.statsSelected || []).length) {
+      toast('请先勾选机柜，或使用「导出筛选结果」', true);
+      return;
+    }
+    exportStatsCabinets(state.statsSelected, $('#sfExportSelected'));
+  };
+  if ($('#sfExportVisible')) $('#sfExportVisible').onclick = () => {
+    if (!(state.statsVisible || []).length) {
+      toast('当前筛选没有可导出的机柜', true);
+      return;
+    }
+    exportStatsCabinets(state.statsVisible, $('#sfExportVisible'));
+  };
+  renderStatsChips();
 }
 
 bindStatsFilters();

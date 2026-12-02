@@ -1,6 +1,6 @@
 ---
 name: server-management
-description: 操作「服务器资产管理系统」（server-management-v1）的 API 手册。当需要查询、新增、修改或删除服务器/机柜/客户数据，提交或审核上下架请求，上传/查看/改删服务器资料（附件），查询统计与版本记录，或理解该系统的审批流机制时使用此技能。触发场景包括：查某台/某机房服务器、批量导入导出资产、提交上架/下架请求、审核变更申请、查待审批项、给服务器上传或下载资料。
+description: 操作「服务器资产管理系统」（server-management-v1）的 API 手册。当需要查询、新增、修改或删除服务器/机柜/客户数据，提交或审核上下架请求，上传/查看/改删服务器资料（附件），查询统计与版本记录，导出机柜落位图 xlsx，或理解该系统的审批流机制时使用此技能。触发场景包括：查某台/某机房服务器、批量导入导出资产、导出机柜 U 位落位图表格、提交上架/下架请求、审核变更申请、查待审批项、给服务器上传或下载资料。
 agent_created: true
 ---
 
@@ -43,6 +43,17 @@ agent_created: true
 11. **上传 / 查看 / 改删服务器资料（附件）**：`POST /api/attachments`（multipart，`serial` + 多个 `files`）→ `GET /api/attachments?serial=SN-1` 列表 → `GET /api/attachments/<id>/download` / `POST /api/attachments/<id>/rename` / `POST /api/attachments/<id>/delete`。资料按**序列号**归属，上下架请求、机位IP分配、具体实施、服务器表共用同一份；文件落在 `data/archive/<序列号>/`，**不进入任何 Excel 导出**。详见 `references/api-reference.md` 2.5 节。
 12. **维护用途分类 / 接入行情 / 接入柜台（多值标签）**：写服务器时这些字段可以传数组（如 `["CTP行情","Level-2"]`）或 `A, B` 文本，服务端会去重并按 `, ` 归一。读候选池 `GET /api/field-options?entity=servers`；**只有管理人员**能 `POST/PATCH/DELETE /api/field-options` 增删改。删除仍被记录或待审批引用的标签返回 `409`（只能改名，改名会级联刷新正式记录与待审批 `new_data`）。
 13. **回收站（仅管理人员）**：`GET /api/trash` 列服务器快照 → `POST /api/trash/<id>/restore`（body 可带 `server_data` 改客户/机位）重新上架 → `DELETE /api/trash/<id>` 永久删除（连带清理该序列号的资料附件）；`POST /api/trash` 可**手动登记**一台只有序列号的服务器（`origin=manual`，信息等重新上架时再补）。**下架实施完成**、**直接 `delete` / `delete-batch` 删除服务器**、**手动登记**都会进回收站（`reason` 分别标「下架实施完成」/「删除操作（未走上下架流程）」/「手动登记（信息待补齐）」），所以误删可以用 `restore` 救回来；客户、机柜的删除不进回收站。恢复会走完整服务器校验，冲突（客户未登记 / 机位被占 / 序列号已存在）返回 400 且保留回收站记录；手动登记记录可以补齐任意服务器字段。详见 API 参考 2.6 节。
+14. **导出机柜落位图（xlsx）**：`POST /api/statistics/export`，Body `{"cabinets":[{"room":"王港机房","name":"D09"}]}`，直接回 xlsx 二进制（`Content-Disposition: attachment; filename="机柜落位图-<时间戳>.xlsx"`）。工作簿 = `设备明细`（14 列：数据中心/机柜/U位/设备名称/客户名称/管理IP/SN/品牌型号/类别/状态/时间/维护人/在线状态/备注）+ **每个机房一张 U 位落位图**（机柜横向排列、U 位从高到低、设备按实际占位跨 U 合并）。机柜清单先用 `GET /api/statistics` 的 `rooms[].cabinets[]` 取（含 `name` / `room`）。需要 `view_statistics`（管理人员 / 机房人员）；**行级过滤在后端做**——机房人员只能导本机房，越权机柜会被静默丢弃，所以返回份数可能少于请求数。
+    - 装了 MCP：直接调 `sm_export_racks`（`rooms` / `cabinets` 关键词，同项「或」、两项「与」，支持 `*` `?` 通配符与 `regex=true`；`all=true` 导全部可见机柜；`list_only=true` 先看范围；`out_path` 指定落地路径，返回实际路径与份数）。
+    - 没装 MCP：用本 skill 附带的 `scripts/export_racks.py`（纯标准库，无需 pip），它已经封装了「查清单 → 筛选 → 导出」：
+      ```bash
+      export SM_BASE_URL=http://10.100.22.20:18888
+      export SM_TOKEN=<本人 API Token>
+      python scripts/export_racks.py --room 王港机房 --cabinet 'D1*'      # 先看命中：加 --list
+      python scripts/export_racks.py --cabinet 'D1*' --out 落位图.xlsx
+      python scripts/export_racks.py --all --out 全部机柜.xlsx
+      ```
+      内网 / 回环地址默认直连、不走 `HTTP_PROXY`（要强制走代理加 `--use-proxy`）。
 
 ## 操作原则
 

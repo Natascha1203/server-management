@@ -45,7 +45,7 @@
 2. 粘入下面「通用片段」，把两个占位符换成上表的值，保存
 3. 回到连接器列表，对 `server-management` 点**信任**
 4. 新开一个会话，说「列出 server-management 下所有可用的工具」，出现一批 `sm_*` 就通了
-   （管理人员 token 是 14 个；业务/机房人员会少几个，见文末「连不上时」）
+   （管理人员 token 是 15 个；业务/机房人员会少几个，见文末「连不上时」）
 
 ## 2. CodeBuddy
 
@@ -107,6 +107,7 @@ token 都对上了。接着让它 bootstrap 一次，拿到实时字段清单、
 | 改某个字段 | 「把 2026621SH8703 的 CPU 改成 X」 | `sm_upsert(entity="servers", old_key="2026621SH8703", row={"CPU型号":"X"})` |
 | 批量导入 | 「把这个表里的 20 台服务器导进去」 | `sm_import_json(entity="servers", rows=[{真实表头:值}, ...], mode="full"/"merge")` |
 | 走上下架 | 「这台上架，客户 00000001，D10 18-19」 | `sm_rack_submit` |
+| 导出落位图 | 「把王港机房 D1 开头的机柜导成 xlsx」 | `sm_export_racks(rooms=["王港机房"], cabinets=["D1*"])` |
 | 处理待审批 | 「列出待审批的变更」 | `sm_pending`（仅管理人员可见） |
 
 几个必须知道的点：
@@ -239,4 +240,4 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
   | SM_BASE_URL=<后端地址> SM_TOKEN=<token> python run_server.py
 ```
 
-正常输出一行 JSON，里面是全部工具名（管理人员 token 为 14 个）。
+正常输出一行 JSON，里面是全部工具名（管理人员 token 为 15 个）。

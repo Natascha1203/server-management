@@ -53,7 +53,7 @@ class SMClient:
         context.verify_mode = ssl.CERT_NONE
         return context
 
-    def _open(self, path, params=None, method="GET", payload=None):
+    def _open(self, path, params=None, method="GET", payload=None, auto_backup=True):
         url = self.base_url + path
         if params:
             clean = {k: v for k, v in params.items() if v is not None and v != ""}
@@ -70,7 +70,7 @@ class SMClient:
         # 后续写不再带这个头——否则每个写都各留一份「中间态」，撤回时得从一串包里挑最早那个。
         # 若首份没留下（内容未变的 4xx/无效写被后端丢弃），保持未置位，让本轮后面的有效写补上。
         want_backup = (
-            self.auto_backup and not self._backup_done and not self.last_auto_backup
+            auto_backup and self.auto_backup and not self._backup_done and not self.last_auto_backup
             and method.upper() in WRITE_METHODS
         )
         if want_backup:
@@ -128,6 +128,13 @@ class SMClient:
             return json.loads(raw.decode("utf-8"))
         except ValueError:
             raise SMError("后端返回了非 JSON 响应（%s）：%r" % (path, raw[:200])) from None
+
+    def binary(self, path, payload=None):
+        """POST 并取回原始字节（xlsx 导出这类二进制响应）。
+
+        不带写前自动备份头：导出是只读动作，不该为它留一份快照。
+        """
+        return self._open(path, method="POST", payload=payload, auto_backup=False)
 
     def text(self, path, params=None):
         return self._open(path, params=params).decode("utf-8", "replace")

@@ -1982,6 +1982,55 @@ def statistics():
     )
 
 
+@bp.post("/api/statistics/export")
+@require_login
+def export_statistics():
+    """机柜统计导出：按选中机柜生成「设备明细」+ 每个机房一张 U 位落位图。"""
+    from .statistics_export import build_workbook
+
+    user = current_user()
+    if "view_statistics" not in capabilities_for(user):
+        return forbidden()
+    body = request.get_json(silent=True) or {}
+    selected = body.get("cabinets")
+    if not isinstance(selected, list) or not selected:
+        return jsonify(error="请先选择要导出的机柜"), 400
+    wanted = set()
+    for item in selected:
+        if not isinstance(item, dict):
+            continue
+        room = clean_value(item.get("room"))
+        name = clean_value(item.get("name"))
+        if name:
+            wanted.add((room, name))
+    if not wanted:
+        return jsonify(error="请先选择要导出的机柜"), 400
+
+    cabinets = filter_records_for_user("cabinets", storage.read_records("cabinets"), user)
+    cabinets = [item for item in cabinets if (clean_value(item.get("机房")), clean_value(item.get("机柜"))) in wanted]
+    if not cabinets:
+        return jsonify(error="没有找到可导出的机柜"), 400
+
+    allowed = {(clean_value(item.get("机房")), clean_value(item.get("机柜"))) for item in cabinets}
+    customers = storage.read_records("customers")
+    user_map = {item["客户id"]: item["名称"] for item in customers}
+    servers = [
+        item for item in filter_records_for_user("servers", storage.read_records("servers"), user)
+        if (clean_value(item.get("所在机房")), clean_value(item.get("所属机柜"))) in allowed
+    ]
+    for item in servers:
+        item["客户名称"] = user_map.get(item["客户id"], "未关联客户" if item["客户id"] else "公司自有")
+
+    output = build_workbook(servers, cabinets)
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return send_file(
+        output,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=f"机柜落位图-{timestamp}.xlsx",
+    )
+
+
 @bp.get("/health")
 def health():
     from .core import now_text

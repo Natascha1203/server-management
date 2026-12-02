@@ -249,6 +249,20 @@ files=<file1> & files=<file2> ...   # 也接受 file 字段名
 - 统计：`GET /api/statistics` → `{"summary":{cabinet_count,server_count,client_count}, "cabinets":[...], "rooms":[{"name":机房名,"cabinet_count","slot_total","slot_occupied","cabinets":[...]}]}`
   - `rooms` 为**按机房分组**的机柜列表，用于页面按机房分区展示；`cabinets` 为扁平列表（兼容旧用法）。
   - 每个机位：`{slot, status, servers:[...], occupied_by, pending_server?, pending_change_id?, pending_request_id?}`；`status` 取值 `free`/`occupied`/`pending_occupied`/`pending_release`/`pending_implementation`。
+- **机柜落位图导出（xlsx）**：`POST /api/statistics/export`（需 `view_statistics`）
+  ```
+  Body: {"cabinets":[{"room":"王港机房","name":"D09"},{"room":"王港机房","name":"D10"}]}
+  返回: 200 + xlsx 二进制
+        Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+        Content-Disposition: attachment; filename="机柜落位图-20261202-221108.xlsx"
+  ```
+  - `room` + `name` 定位机柜（`name` 即 `cabinets` 的 `机柜` 列）；**两个字段都要给**，只给 `name` 会在机房重名时匹配不到。
+  - 机柜清单从 `GET /api/statistics` 的 `rooms[].cabinets[]` 取，`rooms` 缺失时用扁平 `cabinets[]`（每项带 `room`）。
+  - 工作簿结构：`设备明细`（14 列：数据中心 / 机柜 / U位 / 设备名称 / 客户名称 / 管理IP / SN / 品牌型号 / 类别 / 状态 / 时间 / 维护人 / 在线状态 / 备注）+ **每个机房一张 U 位落位图 sheet**（每排最多 6 个机柜，U 位从高到低，设备按 `所属机位` 跨 U 合并，机位号自动补 `U`）。
+  - **行级过滤在服务端**：机柜与服务器都先过 `filter_records_for_user`——机房人员只能导本机房，请求里越权的机柜被**静默丢弃**（不报错），因此导出份数可能少于 `cabinets` 的条数。
+  - 错误：`400` 未给 `cabinets` / 给了但一个都没匹配上（「请先选择要导出的机柜」/「没有找到可导出的机柜」）；`403` 缺 `view_statistics`。
+  - 这是**只读**动作：不写数据库、不生成版本记录，也不需要 `X-SM-Auto-Backup`。
+  - 便捷工具：MCP `sm_export_racks`（`rooms`/`cabinets` 关键词、`all`、`regex`、`list_only`、`out_path`）；无 MCP 时用 `scripts/export_racks.py`（见 SKILL.md 第 14 条）。
 - 版本记录（管理员）：`GET /api/versions`、`GET /api/versions/<version_id>/<entity>/download`
 - 备份与恢复（管理员）：见 2.10
 - 设置（管理员）：`GET/PUT /api/settings`（新增 `snapshot_dir`：快照根目录，留空 = `data/backups`）
@@ -408,7 +422,7 @@ Token 不再需要手工写 `data/users.json`，也**不存在管理员代发**�
 | `review_rack_requests` | 上下架请求的查询 / 导出 / 审核 |
 | `submit_rack_request` | `POST /api/rack-requests`（提交上下架） |
 | `manage_settings` | `/api/settings`、`/api/system-users`（用户表不含 token，token 只能本人自助生成） |
-| `view_statistics` | `GET /api/statistics` |
+| `view_statistics` | `GET /api/statistics`、`POST /api/statistics/export`（机柜落位图 xlsx） |
 | `review_operations` | 无独立端点：操作变更审核由 `can_review_operation_change()` 判定，**仅管理人员** |
 | `manage_all` | 前端通配符，管理人员天然全亮 |
 

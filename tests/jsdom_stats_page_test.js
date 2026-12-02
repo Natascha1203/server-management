@@ -42,9 +42,24 @@ const code = [
   extractBlock('function esc(v)'),
   extractBlock('function slotStatusText(slot)'),
   extractBlock('function statsMark(text, q)'),
+  extractLine('const STATS_FILTER_FIELDS'),
+  extractLine('const STATS_FILTER_LABELS'),
+  extractLine('const STATS_FILTER_INPUTS'),
+  extractLine('const STATS_FILTER_CHIPS'),
   extractBlock('function statsFilterValues()'),
   extractBlock('function statsFilterActive(f)'),
   extractBlock('function statsFilterKeywords(f)'),
+  extractBlock('function statsRegexTest(value, pattern)'),
+  extractLine('const STATS_REGEX_SYNTAX'),
+  extractLine('const STATS_GLOB_CHARS'),
+  extractLine('const STATS_PATTERN_SYNTAX'),
+  extractBlock('function statsGlobToRegex(pattern)'),
+  extractBlock('function statsRegexSource(pattern)'),
+  extractBlock('function statsPendingValue(key)'),
+  extractBlock('function statsPendingRefresh()'),
+  extractBlock('function statsFieldValues(key)'),
+  extractBlock('function statsValueIsPattern(value)'),
+  extractBlock('function statsFieldMatches(value, key)'),
   extractBlock('function statsServerMatches(server, f)'),
   extractBlock('function statsSlotMatches(slot, f)'),
   extractBlock('function statsSlotView(slot, f)'),
@@ -54,9 +69,12 @@ const code = [
   extractBlock('function renderStatsFilterOptions()'),
   extractBlock('function renderStatsFilterSummary(f, hits)'),
   extractBlock('function groupCabinetsByRoom(cabinets)'),
-  extractBlock('function renderStatCabinet(cabinet, slots, q)'),
+  extractBlock('function statsPickKey(room, name)'),
+  extractBlock('function statsSelectedKeys()'),
+  extractBlock('function renderStatCabinet(cabinet, slots, q, selectedKeys)'),
   extractBlock('function renderStats()'),
   extractBlock('function handleStatsSlotDblClick(el)'),
+  extractBlock('function updateStatsToolbar()'),
   extractBlock('function bindStatsInteractions()'),
 ].join('\n\n');
 
@@ -114,7 +132,13 @@ const stats = {
 };
 
 const factory = new Function(`
-  const state = { stats: ${JSON.stringify(stats)} };
+  const state = {
+    stats: ${JSON.stringify(stats)},
+    statsFilters: { room: [], cabinet: [], serial: [], client: [] },
+    statsRegex: { room: false, cabinet: false, serial: false, client: false },
+    statsSelected: [],
+    statsVisible: [],
+  };
   const navCalls = [];
   const reviewCalls = [];
   const navigateToServerEdit = serial => { navCalls.push(serial); };
@@ -135,10 +159,10 @@ function check(name, cond) {
 const $ = s => dom.window.document.querySelector(s);
 const $$ = s => [...dom.window.document.querySelectorAll(s)];
 const setFilter = o => {
-  $('#sfRoom').value = o.room || '';
-  $('#sfCabinet').value = o.cabinet || '';
-  $('#sfSerial').value = o.serial || '';
-  $('#sfClient').value = o.client || '';
+  ['room', 'cabinet', 'serial', 'client'].forEach(key => {
+    api.state.statsFilters[key] = o[key] ? [o[key]] : [];
+    api.state.statsRegex[key] = false;
+  });
   api.renderStats();
 };
 
@@ -215,23 +239,23 @@ check('T9 清空条件后恢复 2 个分区', $$('#cabinetGrid .room-block').len
 check('T9 清空条件后机位数=5', $$('#cabinetGrid .slot').length === 5);
 check('T9 清空后汇总清空', $('#sfSummary').textContent === '');
 
-// ===== T10: 机房输入时机柜候选收敛（且不打断已输入的机柜值） =====
-$('#sfCabinet').value = 'D9';
-$('#sfRoom').value = '机房B';
+// ===== T10: 机房筛选后机柜候选收敛 =====
+api.state.statsFilters.cabinet = ['D9'];
+api.state.statsFilters.room = ['机房B'];
 api.renderStatsFilterOptions();
-check('T10 机房输入「机房B」后机柜候选仅 D9', $('#sfCabinetList').children.length === 1 && $('#sfCabinetList').children[0].value === 'D9');
+check('T10 机房选「机房B」后机柜候选仅 D9', $('#sfCabinetList').children.length === 1 && $('#sfCabinetList').children[0].value === 'D9');
 check('T10 机柜候选显示「机房 / 机柜」', $('#sfCabinetList').children[0].textContent === '机房B / D9');
-check('T10 重建候选不会清空已输入的机柜值', $('#sfCabinet').value === 'D9');
-$('#sfRoom').value = '机房A';
+check('T10 重建候选不会清空已选机柜值', api.state.statsFilters.cabinet.join(',') === 'D9');
+api.state.statsFilters.room = ['机房A'];
 api.renderStatsFilterOptions();
 check('T10 机房改A 后机柜候选收敛为 C1', $('#sfCabinetList').children.length === 1 && $('#sfCabinetList').children[0].value === 'C1');
 check('T10 机房为模糊输入时不收敛候选', (() => {
-  $('#sfRoom').value = '机房';
+  api.state.statsFilters.room = ['机房'];
   api.renderStatsFilterOptions();
   return $('#sfCabinetList').children.length === 2;
 })());
-$('#sfRoom').value = '';
-$('#sfCabinet').value = '';
+api.state.statsFilters.room = [];
+api.state.statsFilters.cabinet = [];
 api.renderStatsFilterOptions();
 
 // ===== T11: 双击机位 =====
@@ -258,6 +282,20 @@ check('T12 机柜模糊输入「D」仅命中 D9', $$('#cabinetGrid .cabinet').l
 setFilter({ room: 'A', cabinet: 'C' });
 check('T12 机房输入「A」+ 机柜输入「C」命中 C1', $$('#cabinetGrid .cabinet').length === 1 && $('#cabinetGrid .cabinet-head b').textContent.includes('C1'));
 setFilter({});
+
+// ===== T14: 多值筛选（同类取并集） + 正则 =====
+api.state.statsFilters.room = ['机房A', '机房B'];
+api.state.statsRegex.room = false;
+api.renderStats();
+check('T14 多机房取并集 → 2 个分区', $$('#cabinetGrid .room-block').length === 2);
+api.state.statsFilters.room = ['^机房A$'];
+api.state.statsRegex.room = true;
+api.renderStats();
+check('T14 正则 ^机房A$ 只命中机房A', $$('#cabinetGrid .room-block').length === 1 && $('#cabinetGrid .room-head h3').textContent === '机房A');
+check('T14 正则模式不做字面量高亮', $$('#cabinetGrid mark').length === 0);
+api.state.statsFilters.room = [];
+api.state.statsRegex.room = false;
+api.renderStats();
 
 // ===== T13: 兼容旧接口（无 rooms 字段时按 cabinets 分组） =====
 api.state.stats = { summary: stats.summary, cabinets: [stats.rooms[0].cabinets[0]] };

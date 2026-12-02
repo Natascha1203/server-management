@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 from .client import SMError
@@ -359,6 +360,42 @@ TOOL_SPECS = [
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": True},
     },
+    {
+        "name": "sm_export_racks",
+        "description": (
+            "把机柜导出成 xlsx 落位图，文件写在 MCP 所在机器上并返回路径。"
+            "工作簿含 `设备明细`（14 列：数据中心/机柜/U位/设备名称/客户名称/管理IP/SN/品牌型号/类别/状态/时间/维护人/在线状态/备注）"
+            "和每个机房一张 U 位落位图（机柜横向、U 位从高到低、设备跨 U 合并）。"
+            "挑机柜用 rooms / cabinets 关键词（同一项多个值取「或」，两项之间取「与」；支持 * ? 通配符，"
+            "加 regex=true 则按正则），或 all=true 导当前身份可见的全部机柜。"
+            "需要 view_statistics 能力（管理人员 / 机房人员）；机房人员只能导出本机房，越权机柜会被后端静默过滤。"
+            "导出是只读动作，不产生数据变更、不做写前备份。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "rooms": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "机房关键词，多个取「或」，例如 [\"王港机房\"]",
+                },
+                "cabinets": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "机柜关键词，多个取「或」，例如 [\"D1*\"]；与 rooms 之间取「与」",
+                },
+                "all": {"type": "boolean", "description": "导出当前身份可见的全部机柜（不给关键词时必须显式传 true）"},
+                "regex": {"type": "boolean", "description": "关键词按正则解释（默认通配符 / 包含匹配）"},
+                "out_path": {
+                    "type": "string",
+                    "description": "输出文件路径，默认写到当前工作目录的 机柜落位图-<时间戳>.xlsx",
+                },
+                "list_only": {"type": "boolean", "description": "只列出命中的机柜，不生成文件（用于导出前确认范围）"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
 ]
 
 TOOL_NAMES = [spec["name"] for spec in TOOL_SPECS]
@@ -369,6 +406,7 @@ TOOL_CAPABILITIES = {
     "sm_pending": "review_operations",
     "sm_review": "review_operations",
     "sm_rack_review": "review_rack_requests",
+    "sm_export_racks": "view_statistics",
 }
 
 
@@ -581,6 +619,126 @@ def _query(client, args):
 
 def _stats(client, args):
     return _dumps(client.json("/api/statistics"))
+
+
+def _glob_pattern(needle):
+    """关键词 → 正则：* 任意串、? 单字；普通字符按字面。返回 (pattern, is_glob)。"""
+    text = str(needle or "").strip()
+    if not text:
+        return None, False
+    if "*" not in text and "?" not in text:
+        return None, False
+    out = []
+    for ch in text:
+        if ch == "*":
+            out.append(".*")
+        elif ch == "?":
+            out.append(".")
+        else:
+            out.append(re.escape(ch))
+    return re.compile("".join(out), re.I), True
+
+
+def _keyword_matcher(needles, use_regex):
+    """把一组关键词编译成判定函数；空列表表示「不限制」。"""
+    tests = []
+    for needle in needles or []:
+        text = str(needle or "").strip()
+        if not text:
+            continue
+        if use_regex:
+            try:
+                tests.append(lambda value, rx=re.compile(text, re.I): bool(rx.search(str(value or ""))))
+            except re.error as exc:
+                raise SMError("正则表达式无效：%s（%s）" % (text, exc)) from None
+            continue
+        pattern, is_glob = _glob_pattern(text)
+        if is_glob:
+            tests.append(lambda value, rx=pattern: bool(rx.search(str(value or ""))))
+        else:
+            tests.append(lambda value, plain=_norm(text): plain in _norm(value))
+    return tests
+
+
+def _statistics_cabinets(stats):
+    """从 /api/statistics 拉出 (机房, 机柜) 清单，兼容只有 cabinets 扁平列表的旧返回。"""
+    pairs = []
+    seen = set()
+
+    def add(room, name):
+        room_text = str(room or "").strip() or "未指定机房"
+        name_text = str(name or "").strip()
+        if not name_text or (room_text, name_text) in seen:
+            return
+        seen.add((room_text, name_text))
+        pairs.append((room_text, name_text))
+
+    rooms = stats.get("rooms") or []
+    for room in rooms:
+        for cabinet in room.get("cabinets") or []:
+            add(room.get("name"), cabinet.get("name"))
+    if not rooms:
+        for cabinet in stats.get("cabinets") or []:
+            add(cabinet.get("room"), cabinet.get("name"))
+    return pairs
+
+
+def _default_export_name():
+    return "机柜落位图-%s.xlsx" % time.strftime("%Y%m%d-%H%M%S")
+
+
+def _export_racks(client, args):
+    rooms = [str(x) for x in (args.get("rooms") or []) if str(x or "").strip()]
+    cabinets = [str(x) for x in (args.get("cabinets") or []) if str(x or "").strip()]
+    export_all = bool(args.get("all"))
+    if not export_all and not rooms and not cabinets:
+        raise SMError("请给出 rooms / cabinets 关键词，或传 all=true 导出当前身份可见的全部机柜。")
+
+    stats = client.json("/api/statistics")
+    pairs = _statistics_cabinets(stats)
+    room_tests = _keyword_matcher(rooms, bool(args.get("regex")))
+    cabinet_tests = _keyword_matcher(cabinets, bool(args.get("regex")))
+
+    picked = []
+    for room, name in pairs:
+        if room_tests and not any(test(room) for test in room_tests):
+            continue
+        if cabinet_tests and not any(test(name) for test in cabinet_tests):
+            continue
+        picked.append((room, name))
+    if not picked:
+        raise SMError("没有机柜符合条件（当前身份可见 %d 个机柜）。先放宽关键词或改用 all=true。" % len(pairs))
+
+    lines = ["命中 %d 个机柜：" % len(picked)]
+    current_room = None
+    for room, name in picked:
+        if room != current_room:
+            lines.append("  [%s]" % room)
+            current_room = room
+        lines.append("    - %s" % name)
+    listing = "\n".join(lines)
+
+    if args.get("list_only"):
+        return listing
+
+    raw = client.binary("/api/statistics/export",
+                        {"cabinets": [{"room": room, "name": name} for room, name in picked]})
+    if not raw.startswith(b"PK"):
+        raise SMError("后端没有返回 xlsx（%d 字节），确认账号有导出权限。" % len(raw))
+
+    out_path = str(args.get("out_path") or "").strip() or _default_export_name()
+    if not out_path.lower().endswith((".xlsx", ".xlsm")):
+        out_path += ".xlsx"
+    directory = os.path.dirname(os.path.abspath(out_path))
+    if directory and not os.path.isdir(directory):
+        os.makedirs(directory)
+    with open(out_path, "wb") as handle:
+        handle.write(raw)
+
+    return (
+        "%s\n\n已导出 %d 个机柜 → %s（%.1f KB）\n工作簿：设备明细 + 每个机房一张 U 位落位图"
+        % (listing, len(picked), os.path.abspath(out_path), len(raw) / 1024.0)
+    )
 
 
 def _rack_list(client, args):
@@ -1126,6 +1284,7 @@ HANDLERS = {
     "sm_schema": _schema,
     "sm_query": _query,
     "sm_stats": _stats,
+    "sm_export_racks": _export_racks,
     "sm_rack_list": _rack_list,
     "sm_rack_get": _rack_get,
     "sm_upsert": _upsert,

@@ -103,12 +103,37 @@
     <section id="statistics" class="page">
       <div class="hero stats-hero"><div><h2>机柜资源视图</h2><p>按机房分组查看机位占用；点击服务器进入编辑，双击机位可进入编辑或交换。</p></div><div class="hero-note"><b>组合筛选</b><span>机房 / 机柜 / 序列号 / 客户名，多个条件为「与」关系</span></div></div>
       <div class="stats-filter card">
-        <label class="sf-field"><span>机房</span><input id="sfRoom" list="sfRoomList" placeholder="输入或选择机房" autocomplete="off"><datalist id="sfRoomList"></datalist></label>
-        <label class="sf-field"><span>机柜</span><input id="sfCabinet" list="sfCabinetList" placeholder="输入或选择机柜" autocomplete="off"><datalist id="sfCabinetList"></datalist></label>
-        <label class="sf-field"><span>序列号</span><input id="sfSerial" list="sfSerialList" placeholder="输入或选择序列号" autocomplete="off"><datalist id="sfSerialList"></datalist></label>
-        <label class="sf-field"><span>客户名</span><input id="sfClient" list="sfClientList" placeholder="输入或选择客户名" autocomplete="off"><datalist id="sfClientList"></datalist></label>
+        <div class="sf-field">
+          <span class="sf-field-label">机房 <button type="button" class="sf-regex" data-sf-regex="room" title="切换正则表达式匹配">.*</button></span>
+          <div class="sf-multi"><span class="sf-chips" id="sfRoomChips"></span><input id="sfRoom" list="sfRoomList" placeholder="输入后回车，可多选" autocomplete="off"></div>
+          <datalist id="sfRoomList"></datalist>
+        </div>
+        <div class="sf-field">
+          <span class="sf-field-label">机柜 <button type="button" class="sf-regex" data-sf-regex="cabinet" title="切换正则表达式匹配">.*</button></span>
+          <div class="sf-multi"><span class="sf-chips" id="sfCabinetChips"></span><input id="sfCabinet" list="sfCabinetList" placeholder="输入后回车，可多选" autocomplete="off"></div>
+          <datalist id="sfCabinetList"></datalist>
+        </div>
+        <div class="sf-field">
+          <span class="sf-field-label">序列号 <button type="button" class="sf-regex" data-sf-regex="serial" title="切换正则表达式匹配">.*</button></span>
+          <div class="sf-multi"><span class="sf-chips" id="sfSerialChips"></span><input id="sfSerial" list="sfSerialList" placeholder="输入后回车，可多选" autocomplete="off"></div>
+          <datalist id="sfSerialList"></datalist>
+        </div>
+        <div class="sf-field">
+          <span class="sf-field-label">客户名 <button type="button" class="sf-regex" data-sf-regex="client" title="切换正则表达式匹配">.*</button></span>
+          <div class="sf-multi"><span class="sf-chips" id="sfClientChips"></span><input id="sfClient" list="sfClientList" placeholder="输入后回车，可多选" autocomplete="off"></div>
+          <datalist id="sfClientList"></datalist>
+        </div>
         <button id="sfReset" class="btn ghost" type="button">重置</button>
         <span id="sfSummary" class="sf-summary"></span>
+      </div>
+      <div class="stats-toolbar card">
+        <span id="sfSelectedInfo" class="sf-selected-info">已选 0 个机柜</span>
+        <div class="stats-toolbar-actions">
+          <button id="sfSelectVisible" class="btn ghost" type="button">全选当前结果</button>
+          <button id="sfClearSelected" class="btn ghost" type="button">清空选择</button>
+          <button id="sfExportSelected" class="btn primary" type="button">导出选中</button>
+          <button id="sfExportVisible" class="btn" type="button">导出筛选结果</button>
+        </div>
       </div>
       <div id="statCards" class="stat-cards"></div>
       <div id="cabinetGrid" class="cabinet-grid"></div>
