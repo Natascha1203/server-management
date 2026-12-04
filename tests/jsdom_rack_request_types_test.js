@@ -54,7 +54,7 @@ const $ = s => window.document.querySelector(s);
 const code = [
   'const $ = s => document.querySelector(s);',
   'const $$ = s => [...document.querySelectorAll(s)];',
-  'var state = { records: [], fieldOptions: {}, trash: [], trashExpanded: [], reviewMode: "implementation", rackApprovalOptions: { rooms: [] } };',
+  'var state = { records: [], fieldOptions: {}, trash: [], trashExpanded: [], rackReviewExpanded: [], reviewMode: "implementation", rackApprovalOptions: { rooms: [] } };',
   'var isAdmin = () => true;',
   'var pretty = o => JSON.stringify(o);',
   'const TAG_SPLIT_RE = /[,，、;；\\r\\n]+/;',
@@ -85,6 +85,13 @@ const code = [
   extractBlock('function serverDraftFromRackRequest('),
   extractBlock('function roomCabinetsForRackRequest('),
   extractBlock('function rackApprovalForm('),
+  extractLine('const RACK_LOCATION_FIELDS'),
+  extractBlock('function rackLocationSource('),
+  extractBlock('function rackLocationBlock('),
+  extractBlock('function rackRequestDetails('),
+  extractBlock('function rackReviewCard('),
+  // 卡片里的附件面板要打接口，这个用例只关心结构
+  'var attachmentPanelHtml = () => "";',
   extractBlock('function trashFieldInput('),
   extractBlock('function trashHeaders('),
   extractBlock('function trashDetails('),
@@ -100,7 +107,7 @@ const code = [
   extractBlock('function bindTrashActions('),
   extractBlock('function renderTrash('),
   extractBlock('function refreshTrashBadge('),
-  'window.__api = { renderRackTagFields, serverDraftFromRackRequest, rackApprovalForm, trashCard, renderTrash, setTags, tagsOf };',
+  'window.__api = { renderRackTagFields, serverDraftFromRackRequest, rackApprovalForm, rackLocationBlock, rackReviewCard, trashCard, renderTrash, setTags, tagsOf };',
 ].join('\n');
 window.eval(code);
 const api = window.__api;
@@ -152,6 +159,45 @@ check('T4 上架分配阶段有自动 IP', api.rackApprovalForm(rackUp).includes
 window.eval('state.reviewMode = "implementation"');
 const rackDown = { id: 'r3', request_type: '下架', status: 'pending', submitted_at: '2026-11-01', request_data: {}, stage_data: {}, base_data: {} };
 check('T4 下架不渲染实施表单', api.rackApprovalForm(rackDown) === '');
+
+// ===== T6: 下架请求带出现行登记信息（只读块） =====
+const rackDownWithBase = {
+  id: 'r4', request_type: '下架', status: 'pending', submitted_at: '2026-11-01 10:00:00',
+  request_data: { 序列号: 'SRV-1', 请求类型: '下架', 备注: '现场确认' },
+  stage_data: {},
+  base_data: {
+    序列号: 'SRV-1', 所在机房: '机房A', 所属机柜: 'C1', 所属机位: '3-4',
+    管理ip: '10.1.1.6', 交易ip: '10.1.2.6', 带外ip: '10.1.3.6',
+    归属单位: '上海分公司', 负责人: '张三',
+  },
+};
+const downBlock = api.rackLocationBlock(rackDownWithBase);
+check('T6 下架显示当前登记信息', downBlock.includes('当前登记信息（只读）'), downBlock);
+check('T6 带出机柜机位与三网 IP',
+  ['C1', '3-4', '10.1.1.6', '10.1.2.6', '10.1.3.6'].every(v => downBlock.includes(v)), downBlock);
+check('T6 带出归属单位与负责人', downBlock.includes('上海分公司') && downBlock.includes('张三'), downBlock);
+const downCardHtml = api.rackReviewCard(rackDownWithBase);
+check('T6 审核卡片里渲染出该块', downCardHtml.includes('rack-location') && downCardHtml.includes('3-4'), downCardHtml.slice(0, 200));
+
+// ===== T7: 正式表没有这台机器时给明确提示 =====
+const ghostBlock = api.rackLocationBlock({ ...rackDownWithBase, id: 'r5', base_data: {} });
+check('T7 无记录时提示核对序列号',
+  ghostBlock.includes('rack-location missing') && ghostBlock.includes('SRV-1'), ghostBlock);
+
+// ===== T8: 已实施的下架用 stage_data 留档；上架/变更有表单不显示只读块 =====
+const rackDownDone = {
+  id: 'r6', request_type: '下架', status: 'approved', submitted_at: '2026-11-01 10:00:00',
+  request_data: { 序列号: 'SRV-1', 请求类型: '下架' },
+  stage_data: { 序列号: 'SRV-1', 所属机柜: 'D11', 所属机位: '18-19', 管理ip: '10.71.141.213/25', 备注: '现场确认双路PDU' },
+  base_data: {},
+};
+const doneBlock = api.rackLocationBlock(rackDownDone);
+check('T8 已下架用 stage_data 留档',
+  doneBlock.includes('下架时登记信息（留档）') && doneBlock.includes('10.71.141.213/25'), doneBlock);
+check('T8 上架分配阶段不显示只读块', api.rackLocationBlock(rackUp) === '');
+check('T8 变更实施阶段不显示只读块', api.rackLocationBlock(changeItem) === '');
+check('T8 驳回的下架没有留档时显示当前登记信息',
+  api.rackLocationBlock({ ...rackDownWithBase, status: 'rejected' }).includes('当前登记信息（只读）'));
 
 // ===== T5: 回收站 =====
 window.eval(`state.trash = [

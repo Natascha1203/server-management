@@ -1389,7 +1389,12 @@ def rack_requests_api():
             visible = submitted_rack_request_visible
         else:
             visible = rack_request_visible
-        return jsonify(requests=[services.rack_request_to_json(row) for row in rows if visible(row, user)])
+        visible_rows = [row for row in rows if visible(row, user)]
+        # 变更/下架要带出现行服务器记录（机柜/机位/IP），一次读表复用给所有请求
+        servers = storage.read_records("servers") if any(
+            row["request_type"] in {"变更", "下架"} for row in visible_rows
+        ) else []
+        return jsonify(requests=[services.rack_request_to_json(row, servers=servers) for row in visible_rows])
     if "submit_rack_request" not in capabilities_for(user):
         return forbidden()
     data = services.normalize_rack_request(request.get_json(silent=True) or {})
@@ -1440,7 +1445,10 @@ def export_rack_requests():
         return jsonify(error="没有可导出的上下架请求"), 400
 
     meta = {"label": "上下架请求", "sheet": "上下架请求", "headers": RACK_REQUEST_EXPORT_HEADERS}
-    records = services.rack_request_export_records(rows)
+    servers = storage.read_records("servers") if any(
+        row["request_type"] in {"变更", "下架"} for row in rows
+    ) else []
+    records = services.rack_request_export_records(rows, servers=servers)
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     return send_file(
         storage.records_to_xlsx(meta, records),

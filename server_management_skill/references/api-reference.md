@@ -128,6 +128,9 @@ Body: {"filters":[{"field":"序列号","pattern":"^SN-"}],
 
 **查询**：`GET /api/rack-requests?status=pending|approved|rejected&scope=review|submitted&stage=allocation|implementation`
 
+- 每条返回带 `request_data`（请求原字段）、`stage_data`（分配/实施时留档）、`base_data`（**变更 / 下架**：服务器表里该序列号的现行整行；上架恒为空；下架时若服务器表已无此序列号则为 `{}`）。下架实施人靠 `base_data` 的 `所属机柜` / `所属机位` / `管理ip` 等确认拔哪台机器。
+- 下架完成后 `stage_data` = 下架时的整行留档（服务器行 + 请求里填过而现行行为空的字段），与回收站快照一致。
+
 **导入**：`POST /api/rack-requests/import`，multipart `file=<xlsx|csv>`
 
 **修改**（仅提交者）：`POST /api/rack-requests/<request_id>/update`，Body 为完整请求字段

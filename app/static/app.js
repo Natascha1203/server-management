@@ -1809,7 +1809,7 @@ function rackApprovalForm(item) {
   const autoIpButton = state.reviewMode === 'allocation' ? '<button class="btn ghost" type="button" data-rack-auto-ip>自动分配 IP</button>' : '';
   const roomReadonly = !isAdmin() ? ' readonly' : '';
   const slotReadonly = !isAdmin() ? ' readonly' : '';
-  return `<form class="rack-approval-form form-grid" data-rack-approval-id="${esc(item.id)}">
+  return `<form class="rack-approval-form form-grid" data-rack-approval-id="${esc(item.id)}" autocomplete="off">
     ${fields}
     <label>所在机房<input name="所在机房" value="${esc(draft['所在机房'])}"${roomReadonly}></label>
     <label>所属机柜 *<select name="所属机柜" data-rack-cabinet>${cabinetOptions}</select></label>
@@ -1818,6 +1818,38 @@ function rackApprovalForm(item) {
     <div class="takeover-notice wide" data-rack-takeover-notice hidden></div>
     <div class="review-actions wide">${autoIpButton}<button class="btn danger" type="button" data-rack-action="reject">驳回</button><button class="btn primary" type="button" data-rack-action="approve">${approveText}</button></div>
   </form>`;
+}
+
+// 下架请求的现场核对字段：机房人员靠这几项才知道要拔哪台机器
+const RACK_LOCATION_FIELDS = ['客户id', '客户名称', '所属机柜', '所属机位', '管理ip', '交易ip', '带外ip', '归属单位', '负责人', '上架时间', '品牌', '型号', '用途分类', '用途'];
+
+function rackLocationSource(item) {
+  const stage = item.stage_data || {};
+  const base = item.base_data || {};
+  // 已实施：以实施时留档的 stage_data 为准；未实施：看正式表现行记录
+  if (item.status !== 'pending' && Object.keys(stage).length) return { data: stage, archived: true };
+  return { data: base, archived: false };
+}
+
+function rackLocationBlock(item) {
+  const hasForm = item.status === 'pending' && ['上架', '变更'].includes(item.request_type);
+  if (hasForm) return ''; // 上架/变更在实施阶段有可编辑表单，不需要只读块
+  const { data: source, archived } = rackLocationSource(item);
+  const rows = RACK_LOCATION_FIELDS.filter(field => String(source[field] ?? '').trim());
+  if (!rows.length) {
+    // 只有下架需要无条件提示；上架/变更没有数据时干脆不显示，避免噪音
+    if (item.request_type !== '下架') return '';
+    const serial = item['序列号'] || item.request_data?.['序列号'] || '';
+    return `<div class="rack-location missing"><b>登记信息</b><p>正式表里没有序列号 ${esc(serial)} 的服务器记录（可能已被删除或已下架），无法带出机柜 / 机位 / IP。请先核对序列号，或到回收站确认是否已经下架。</p></div>`;
+  }
+  const title = archived ? '下架时登记信息（留档）' : '当前登记信息（只读）';
+  const body = rows.map(field => {
+    // 上架时间在 Excel 里可能存成 2026/10/14，统一显示成 YYYY-MM-DD
+    const raw = source[field];
+    const value = isDateField(field) ? (toDateInputValue(raw) || raw) : raw;
+    return `<div class="kv"><span>${esc(field)}</span><b>${esc(value)}</b></div>`;
+  }).join('');
+  return `<div class="rack-location"><b>${title}</b><div class="kv-grid">${body}</div></div>`;
 }
 
 function rackRequestDetails(item) {
@@ -1833,7 +1865,7 @@ function rackReviewCard(item) {
   const customer = item['客户名称'] || item['客户id'] || '';
   const expanded = state.rackReviewExpanded.includes(item.id);
   const head = `<div class="review-top rack-request-head" data-rack-expand-id="${esc(item.id)}" title="点击展开/收起"><span class="tag">${esc(item.request_type)}</span><strong>${esc(item['序列号'])} · ${esc(item['所在机房'] || '未指定机房')}${customer ? ' · ' + esc(customer) : ''}</strong><span class="rack-caret">${expanded ? '▾' : '▸'}</span></div>`;
-  const body = `<div class="rack-request-body"${expanded ? '' : ' hidden'}><div class="diff compact"><div class="diff-box"><b>原请求补充信息</b>${rackRequestDetails(item)}</div></div>${attachmentPanelHtml(item['序列号'], item.id, 'rackReview')}${rackApprovalForm(item)}${item.reject_reason ? `<p class="muted">驳回原因：${esc(item.reject_reason)}</p>` : ''}${actions}</div>`;
+  const body = `<div class="rack-request-body"${expanded ? '' : ' hidden'}>${rackLocationBlock(item)}<div class="diff compact"><div class="diff-box"><b>原请求补充信息</b>${rackRequestDetails(item)}</div></div>${attachmentPanelHtml(item['序列号'], item.id, 'rackReview')}${rackApprovalForm(item)}${item.reject_reason ? `<p class="muted">驳回原因：${esc(item.reject_reason)}</p>` : ''}${actions}</div>`;
   return `<article class="review-card rack-request-card">${picker}${head}${body}</article>`;
 }
 
@@ -1848,7 +1880,7 @@ function rackSubmitterCard(item) {
   const customer = item['客户名称'] || item['客户id'] || '';
   const expanded = state.rackRequestExpanded.includes(item.id);
   const head = `<div class="review-top rack-request-head" data-rack-expand-id="${esc(item.id)}" title="点击展开/收起"><span class="tag">${esc(item.request_type)}</span><strong>${esc(item['序列号'])} · ${esc(item['所在机房'] || '未指定机房')}${customer ? ' · ' + esc(customer) : ''}</strong><span class="review-time">${esc(item.submitted_at)}</span><span class="rack-caret">${expanded ? '▾' : '▸'}</span></div>`;
-  const body = `<div class="rack-request-body"${expanded ? '' : ' hidden'}><div class="diff"><div class="diff-box"><b>请求内容</b>${pretty(item.request_data)}</div></div>${attachmentPanelHtml(item['序列号'], item.id, 'rackRequest')}${item.reject_reason ? `<p class="muted">驳回原因：${esc(item.reject_reason)}</p>` : ''}${actions}</div>`;
+  const body = `<div class="rack-request-body"${expanded ? '' : ' hidden'}>${rackLocationBlock(item)}<div class="diff"><div class="diff-box"><b>请求内容</b>${pretty(item.request_data)}</div></div>${attachmentPanelHtml(item['序列号'], item.id, 'rackRequest')}${item.reject_reason ? `<p class="muted">驳回原因：${esc(item.reject_reason)}</p>` : ''}${actions}</div>`;
   return `<article class="review-card rack-request-card">${head}${body}</article>`;
 }
 
@@ -1952,24 +1984,70 @@ async function loadRackRequests() {
   renderRackRequestList();
 }
 
+// 下架/变更按序列号定位已有服务器：客户id / 客户名称 / 机房以正式表为准，
+// 输入序列号就自动带出，不用手填（后端也会兜底补齐，但用户看不到就很困惑）。
+let rackAutofillTimer = 0;
+let rackAutofillMiss = '';
+
+// 下架不允许顺手改客户/机房（后端也会拒绝）：这三项直接锁成只读，按正式表带出
+function syncRackOffFieldLocks() {
+  const form = $('#rackRequestForm');
+  if (!form) return;
+  const locked = form.elements['请求类型']?.value === '下架';
+  ['客户id', '客户名称', '所在机房'].forEach(name => {
+    const field = form.elements[name];
+    if (!field) return;
+    field.readOnly = locked;
+    field.title = locked ? '下架请求不允许改客户与机房，按正式表自动带出' : '';
+  });
+}
+
 async function autofillRackOffFields() {
   const form = $('#rackRequestForm');
-  if (!form || form.elements['请求类型']?.value === '上架') return;
-  const serial = form.elements['序列号']?.value.trim();
-  if (!serial) return;
+  if (!form) return;
+  const apply = (name, value) => {
+    const field = form.elements[name];
+    if (field && field.value !== value) field.value = value;
+  };
+  const serialInput = form.elements['序列号'];
+  const serial = (serialInput?.value || '').trim();
+  const type = form.elements['请求类型']?.value;
+  if (!serial) {
+    rackAutofillMiss = '';
+    // 下架时序列号清空：别把上架那边填的客户信息留在表单里
+    if (type === '下架') ['客户id', '客户名称', '所在机房'].forEach(name => apply(name, ''));
+    return;
+  }
+  // 上架是新机器，正式表里没有可带出的记录
+  if (type === '上架') {
+    rackAutofillMiss = '';
+    return;
+  }
+  let server = null;
   try {
-    const data = await api('/api/servers');
-    const server = (data.records || []).find(row => row['序列号'] === serial);
-    if (!server) return;
-    let field = form.elements['客户id'];
-    if (field) field.value = server['客户id'] || '';
-    field = form.elements['客户名称'];
-    if (field) field.value = server['客户名称'] || '';
-    field = form.elements['所在机房'];
-    if (field) field.value = server['所在机房'] || '';
+    // 用正式表（official）：待审核变更的预览值不能拿来当下架的客户信息，
+    // 后端校验也是按正式表比对的
+    const data = await api('/api/servers?record_state=official');
+    // 请求期间序列号又改了：丢掉这次结果，避免把上一台机器的客户写到新序列号上
+    if ((serialInput.value || '').trim() !== serial) return;
+    server = (data.records || []).find(row => row['序列号'] === serial);
   } catch (e) {
     toast(e.message, true);
+    return;
   }
+  if (!server) {
+    // 正式表没有这台机器：清掉可能残留的上一台客户信息，并只提示一次
+    ['客户id', '客户名称', '所在机房'].forEach(name => apply(name, ''));
+    if (rackAutofillMiss !== serial) {
+      rackAutofillMiss = serial;
+      toast(`正式表里没有序列号 ${serial} 的服务器，请先核对序列号`, true);
+    }
+    return;
+  }
+  rackAutofillMiss = '';
+  apply('客户id', server['客户id'] || '');
+  apply('客户名称', server['客户名称'] || '');
+  apply('所在机房', server['所在机房'] || '');
 }
 
 async function submitRackRequest(event) {
@@ -2045,6 +2123,8 @@ function resetRackRequestForm() {
   const form = $('#rackRequestForm');
   if (form) form.reset();
   resetRackTagFields();
+  syncRackOffFieldLocks();
+  rackAutofillMiss = '';
   state.rackEditing = null;
   const submit = $('#rackRequestSubmitBtn');
   const cancel = $('#rackRequestCancelEditBtn');
@@ -2069,6 +2149,7 @@ function editRackRequest(id, encoded) {
   $('#rackRequestSubmitBtn').textContent = state.rackRequestStatus === 'rejected' ? '重新提交上下架请求' : '保存上下架请求';
   $('#rackRequestCancelEditBtn').hidden = false;
   bindCustomerInputs(form);
+  syncRackOffFieldLocks();
   form.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -3777,7 +3858,16 @@ if ($('#rackRequestForm')) {
   loadCustomerOptions().then(() => bindCustomerInputs(form)).catch(e => toast(e.message, true));
   form.onsubmit = submitRackRequest;
   form.elements['序列号'].addEventListener('change', autofillRackOffFields);
-  form.elements['请求类型'].addEventListener('change', autofillRackOffFields);
+  // 输入即带出（防抖），不必等失焦；否则直接点提交时客户id 还是空的
+  form.elements['序列号'].addEventListener('input', () => {
+    clearTimeout(rackAutofillTimer);
+    rackAutofillTimer = setTimeout(autofillRackOffFields, 350);
+  });
+  form.elements['请求类型'].addEventListener('change', () => {
+    syncRackOffFieldLocks();
+    autofillRackOffFields();
+  });
+  syncRackOffFieldLocks();
 }
 if ($('#rackRequestImportInput')) $('#rackRequestImportInput').onchange = importRackRequests;
 if ($('#rackRequestCancelEditBtn')) $('#rackRequestCancelEditBtn').onclick = resetRackRequestForm;

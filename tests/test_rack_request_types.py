@@ -525,6 +525,75 @@ class TestCompleteChange:
         assert item["base_data"]["所属机位"] == "1-2"
 
 
+class TestRackDownArchive:
+    """下架请求要能带出现行登记信息，且下架后原信息不能丢。"""
+
+    def test_review_payload_carries_base_data_for_rack_down(self, app_env, admin):
+        base_setup()
+        add_server()
+        client = app_env["app"].test_client()
+        login(client)
+        request_id = submit_request(client, 序列号="SRV-1", 请求类型="下架").get_json()["request_id"]
+
+        items = client.get("/api/rack-requests?status=pending&stage=implementation").get_json()["requests"]
+        item = next(row for row in items if row["id"] == request_id)
+        # 下架没有实施表单，机房人员要靠 base_data 才知道拔哪台
+        assert item["base_data"]["所属机柜"] == "C1"
+        assert item["base_data"]["所属机位"] == "1-2"
+        assert item["base_data"]["管理ip"] == "10.1.1.4"
+
+    def test_base_data_empty_when_server_gone(self, app_env, admin):
+        base_setup()
+        add_server()
+        client = app_env["app"].test_client()
+        login(client)
+        request_id = submit_request(client, 序列号="SRV-1", 请求类型="下架").get_json()["request_id"]
+        # 提交后机器被别处删掉：不应报错，base_data 为空，由前端给提示
+        storage.write_records("servers", [])
+        items = client.get("/api/rack-requests?status=pending&stage=implementation").get_json()["requests"]
+        item = next(row for row in items if row["id"] == request_id)
+        assert item["base_data"] == {}
+
+    def test_rack_down_snapshot_keeps_request_fields(self, app_env, admin):
+        base_setup()
+        add_server()
+        client = app_env["app"].test_client()
+        login(client)
+        request_id = submit_request(
+            client, 序列号="SRV-1", 请求类型="下架", 备注="现场确认双路PDU"
+        ).get_json()["request_id"]
+        assert client.post(f"/api/rack-requests/{request_id}/review", json={"action": "approve"}).status_code == 200
+
+        # 服务器行里没有备注，请求里填过：进回收站后不能丢
+        entry = json.loads(trash_items()[0]["data"])
+        assert entry["备注"] == "现场确认双路PDU"
+        assert entry["所属机柜"] == "C1"
+        assert entry["所属机位"] == "1-2"
+        assert entry["管理ip"] == "10.1.1.4"
+        assert entry["用途"] == "旧用途"
+        # 请求留档（stage_data）与回收站一致，实施完成后卡片还能看到
+        assert json.loads(request_row(request_id)["stage_data"])["备注"] == "现场确认双路PDU"
+        # 服务器表已删行
+        assert all(row["序列号"] != "SRV-1" for row in storage.read_records("servers"))
+
+    def test_snapshot_does_not_override_existing_values(self, app_env, admin):
+        base_setup()
+        add_official("servers", {
+            "序列号": "SRV-2", "客户id": "1", "所在机房": "机房A", "所属机柜": "C1",
+            "所属机位": "3-4", "管理ip": "10.1.1.6", "备注": "正式表里的备注",
+        })
+        client = app_env["app"].test_client()
+        login(client)
+        request_id = submit_request(
+            client, 序列号="SRV-2", 请求类型="下架", 备注="请求里的备注"
+        ).get_json()["request_id"]
+        assert client.post(f"/api/rack-requests/{request_id}/review", json={"action": "approve"}).status_code == 200
+
+        entry = json.loads(trash_items()[0]["data"])
+        # 只回填空值，现行行里已有的值优先
+        assert entry["备注"] == "正式表里的备注"
+
+
 class TestTrashApi:
     def _to_trash(self, client, serial="SRV-1"):
         request_id = submit_request(client, 序列号=serial, 请求类型="下架").get_json()["request_id"]

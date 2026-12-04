@@ -1482,14 +1482,17 @@ def rack_request_rows_from_upload(uploaded):
     return source_label, data_rows
 
 
-def rack_request_to_json(row):
+def rack_request_to_json(row, servers=None):
     data = json.loads(row["request_data"])
     stage_data = parse_json_dict(row["stage_data"] if "stage_data" in row.keys() else "{}")
     base_data = {}
-    if row["request_type"] == "变更":
-        # 变更的实施表单要以现行服务器记录为底（请求里只有部分字段）
+    # 变更的实施表单要以现行服务器记录为底（请求里只有部分字段）；
+    # 下架没有实施表单，但实施人得看到这台机器登记的机柜 / 机位 / IP 才知道拔哪台，
+    # 所以两者都把现行记录带上。servers 允许调用方传入，避免逐条重读 Excel。
+    if row["request_type"] in {"变更", "下架"}:
         serial = clean_value(row["serial_number"])
-        base_data = next((item for item in read_records("servers") if item["序列号"] == serial), {})
+        pool = servers if servers is not None else read_records("servers")
+        base_data = next((item for item in pool if clean_value(item.get("序列号")) == serial), {})
     item = dict(data)
     item.update({
         "id": row["id"],
@@ -1508,11 +1511,11 @@ def rack_request_to_json(row):
     return item
 
 
-def rack_request_export_records(rows):
+def rack_request_export_records(rows, servers=None):
     """把上下架请求摊平成可导出的行：请求字段 + 机位/IP 分配结果（stage_data 优先）。"""
     records = []
     for row in rows:
-        item = rack_request_to_json(row)
+        item = rack_request_to_json(row, servers=servers)
         stage_data = item.get("stage_data") or {}
         flat = {}
         for header in RACK_REQUEST_EXPORT_HEADERS:
@@ -1673,6 +1676,24 @@ def notify_rack_stage(conn, row, event_type, title, reviewer, server_data=None):
     notify_audit_event(conn, rack_request_event(event_row, event_type, title, reviewer))
 
 
+def rack_down_snapshot(row, current):
+    """下架留档快照 = 现行服务器整行 + 请求/分配阶段登记过的字段（现行值优先）。
+
+    服务器表删行之后，回收站与请求的 stage_data 是唯一留档处，所以不能因为某个
+    字段在现行行里为空就丢掉请求里填过的值（典型：备注、客户名称、防火墙白名单）。
+    只回填空值，绝不覆盖现行行里已有的值；请求里的非服务器字段（请求类型、
+    是否重装系统等）不会混进快照。
+    """
+    snapshot = dict(current)
+    headers = ENTITIES["servers"]["headers"]
+    stage_data = parse_json_dict(row["stage_data"] if "stage_data" in row.keys() else "{}")
+    for source in (parse_json_dict(row["request_data"]), stage_data):
+        for key, value in source.items():
+            if key in headers and not clean_value(snapshot.get(key)) and clean_value(value):
+                snapshot[key] = value
+    return snapshot
+
+
 def complete_rack_request(conn, row, user, server_data=None, takeover=False):
     """具体实施收尾：按请求类型新增 / 更新 / 移入回收站。
 
@@ -1749,10 +1770,12 @@ def complete_rack_request(conn, row, user, server_data=None, takeover=False):
         current = next((item for item in records if item["序列号"] == key), None)
         if not current:
             return None, ["服务器记录不存在"]
-        event_server_data = current
+        # 下架留档：现行整行 + 请求里登记过的信息（空值回填），先落快照再删行，
+        # 保证「服务器表删掉」这一步失败时也不会丢原始信息。
+        event_server_data = rack_down_snapshot(row, current)
+        move_server_to_trash(conn, event_server_data, request_id=row["id"], deleted_by=user["用户id"], reason=TRASH_REASON_RACK_DOWN)
         records = [record for record in records if record["序列号"] != key]
         write_records("servers", records)
-        move_server_to_trash(conn, current, request_id=row["id"], deleted_by=user["用户id"], reason=TRASH_REASON_RACK_DOWN)
     version_code = storage.create_version_record(conn, row["id"], "servers", operation, final_serial, user["用户id"])
     reviewed_at = now_text()
     conn.execute("""UPDATE rack_requests

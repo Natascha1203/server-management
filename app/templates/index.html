@@ -146,8 +146,8 @@
         <a class="btn ghost" id="rackRequestCsvTemplateBtn" href="/api/rack-requests/template?format=csv">下载 csv 模板</a>
         <label class="btn primary">导入上下架表<input id="rackRequestImportInput" type="file" accept=".xlsx,.csv" hidden></label>
       </div>
-      <form id="rackRequestForm" class="card form-grid rack-request-form">
-        <label>序列号 *<input name="序列号" required></label>
+      <form id="rackRequestForm" class="card form-grid rack-request-form" autocomplete="off">
+        <label>序列号 *<input name="序列号" autocomplete="off" spellcheck="false" required></label>
         <label>请求类型 *<select name="请求类型" required><option>上架</option><option>下架</option><option>变更</option></select></label>
         <label>品牌<input name="品牌"></label>
         <label>型号<input name="型号"></label>
