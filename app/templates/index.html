@@ -191,13 +191,17 @@
         <label>序列号<input id="trashAddSerial" name="序列号" placeholder="必填，其他信息可在重新上架时再补"></label>
         <div class="review-actions wide"><button class="btn primary" type="submit">手动加入回收站</button></div>
       </form>
+      <div class="trash-search-bar card">
+        <input id="trashQuickSearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索序列号 / 客户 / 机房 / 机柜 / 机位 / IP / 品牌 / 删除原因…（支持 * ? 通配符与正则，输入即筛）">
+        <button id="trashAdvancedToggle" class="btn ghost" type="button">⌕ 高级筛选</button>
+      </div>
       <div id="trashSearchPanel" class="review-search card">
         <div id="trashFilterRows" class="filter-rows"></div>
         <button id="addTrashFilterBtn" class="btn ghost" type="button">＋ 添加条件</button>
         <button id="applyTrashFilterBtn" class="btn primary" type="button">⌕ 查询</button>
         <button id="clearTrashFilterBtn" class="btn ghost" type="button">清空</button>
       </div>
-      <div class="table-meta no-border"><b>回收站中的服务器</b><span id="trashListHint">字段选「全部字段」可直接搜整行；支持 * ? 通配符与正则。重新上架前会按机柜表校验客户、机位与 IP 占用；冲突时请先补登客户或腾出机位</span></div>
+      <div class="table-meta no-border"><b>回收站中的服务器</b><span id="trashListHint">顶部搜索框直接搜整行（序列号 / 客户 / 机房 / 机柜 / 机位 / IP / 删除原因），支持 * ? 通配符与正则，输入即筛；「高级筛选」可按字段多条件组合。重新上架前会按机柜表校验客户、机位与 IP 占用；冲突时请先补登客户或腾出机位</span></div>
       <div id="trashList" class="review-list"></div>
     </section>
 

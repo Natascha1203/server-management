@@ -6,7 +6,7 @@ const RACK_REVIEW_FILTER_FIELDS = ['序列号', '客户id', '客户名称', '所
 const TRASH_EXTRA_FILTER_FIELDS = ['删除原因', '删除人', '删除时间'];
 // 不选字段直接搜：把整行快照（含删除元信息）拼起来匹配，省得先猜该搜哪一列
 const TRASH_ALL_FIELDS = '全部字段';
-const state = { entity: 'cabinets', records: [], meta: null, editing: null, pendingEditing: null, rackEditing: null, rackRequestStatus: 'pending', status: 'pending', reviewMode: 'allocation', stats: null, filters: [], sorts: [], reviewFilters: [], rackRequestFilters: [], changes: [], rackRequests: [], rackApprovalOptions: { rooms: [] }, rackSlotPick: {}, rackRequestExpanded: [], rackReviewExpanded: [], systemUsers: [], customerOptions: [], fieldOptions: {}, fieldOptionsAdmin: null, attachmentMap: {}, attachmentCounts: {}, attachmentModalSerial: '', trash: [], trashFilters: [], trashExpanded: [], trashCanManage: true, trashCanEdit: true, snapshots: [], statsFilters: { room: [], cabinet: [], serial: [], client: [] }, statsRegex: { room: false, cabinet: false, serial: false, client: false }, statsSelected: [], statsVisible: [] };
+const state = { entity: 'cabinets', records: [], meta: null, editing: null, pendingEditing: null, rackEditing: null, rackRequestStatus: 'pending', status: 'pending', reviewMode: 'allocation', stats: null, filters: [], sorts: [], reviewFilters: [], rackRequestFilters: [], changes: [], rackRequests: [], rackApprovalOptions: { rooms: [] }, rackSlotPick: {}, rackRequestExpanded: [], rackReviewExpanded: [], systemUsers: [], customerOptions: [], fieldOptions: {}, fieldOptionsAdmin: null, attachmentMap: {}, attachmentCounts: {}, attachmentModalSerial: '', trash: [], trashFilters: [], trashQuick: '', trashExpanded: [], trashCanManage: true, trashCanEdit: true, snapshots: [], statsFilters: { room: [], cabinet: [], serial: [], client: [] }, statsRegex: { room: false, cabinet: false, serial: false, client: false }, statsSelected: [], statsVisible: [] };
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 
@@ -2268,8 +2268,13 @@ function trashPatternMatch(value, pattern) {
 function filteredTrash() {
   const filters = collectTrashFilters();
   state.trashFilters = filters;
-  if (!filters.length) return state.trash;
-  return state.trash.filter(item => filters.every(f => trashPatternMatch(trashSearchValue(item, f.field), f.pattern)));
+  // 顶部快捷搜索先过一遍整行，再叠加字段条件（两者是「与」关系）
+  const quick = (state.trashQuick || '').trim();
+  const rows = quick
+    ? state.trash.filter(item => trashPatternMatch(trashSearchValue(item, TRASH_ALL_FIELDS), quick))
+    : state.trash;
+  if (!filters.length) return rows;
+  return rows.filter(item => filters.every(f => trashPatternMatch(trashSearchValue(item, f.field), f.pattern)));
 }
 
 window.removeTrashFilter = index => {
@@ -2386,7 +2391,12 @@ function renderTrash() {
   const box = $('#trashList');
   if (!box) return;
   const rows = filteredTrash();
-  box.innerHTML = rows.length ? rows.map(trashCard).join('') : '<div class="card empty">回收站里没有服务器</div>';
+  const total = (state.trash || []).length;
+  const searching = !!(String(state.trashQuick || '').trim() || state.trashFilters.length);
+  const emptyText = searching
+    ? `没有匹配的服务器（回收站共 ${total} 条，清空搜索条件可查看全部）`
+    : '回收站里没有服务器';
+  box.innerHTML = rows.length ? rows.map(trashCard).join('') : `<div class="card empty">${emptyText}</div>`;
   bindTrashActions();
   refreshTrashBadge();
 }
@@ -3919,6 +3929,28 @@ function bindStatsFilters() {
 }
 
 bindStatsFilters();
+// 顶部快捷搜索：输入即筛（列表重渲染不影响输入框焦点）
+if ($('#trashQuickSearch')) {
+  $('#trashQuickSearch').addEventListener('input', () => {
+    state.trashQuick = $('#trashQuickSearch').value;
+    renderTrash();
+  });
+  // Esc 快速清空
+  $('#trashQuickSearch').addEventListener('keydown', ev => {
+    if (ev.key !== 'Escape') return;
+    ev.target.value = '';
+    state.trashQuick = '';
+    renderTrash();
+  });
+}
+// 高级筛选面板默认收起，按需展开
+if ($('#trashAdvancedToggle')) $('#trashAdvancedToggle').onclick = () => {
+  const panel = $('#trashSearchPanel');
+  if (!panel) return;
+  const open = panel.style.display === 'flex';
+  panel.style.display = open ? 'none' : 'flex';
+  $('#trashAdvancedToggle').textContent = open ? '⌕ 高级筛选' : '收起筛选';
+};
 if ($('#addTrashFilterBtn')) $('#addTrashFilterBtn').onclick = () => {
   state.trashFilters = collectTrashFilters();
   state.trashFilters.push({ field: trashFilterFields()[0], pattern: '' });
@@ -3927,6 +3959,9 @@ if ($('#addTrashFilterBtn')) $('#addTrashFilterBtn').onclick = () => {
 if ($('#applyTrashFilterBtn')) $('#applyTrashFilterBtn').onclick = () => renderTrash();
 if ($('#clearTrashFilterBtn')) $('#clearTrashFilterBtn').onclick = () => {
   state.trashFilters = [];
+  state.trashQuick = '';
+  const quick = $('#trashQuickSearch');
+  if (quick) quick.value = '';
   renderTrashFilters();
   renderTrash();
 };

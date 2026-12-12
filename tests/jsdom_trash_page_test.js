@@ -209,7 +209,7 @@ async function main() {
   await tick();
   check('T7 多条件与冲突时 0 条', $$('#trashList .review-card').length === 0,
     String($$('#trashList .review-card').length));
-  check('T7 空结果显示提示文案', $('#trashList').textContent.includes('没有服务器'));
+  check('T7 空结果显示提示文案', $('#trashList').textContent.includes('没有匹配'), $('#trashList').textContent.slice(0, 60));
 
   // 清空 → 恢复全部 2 条
   $('#clearTrashFilterBtn').onclick();
@@ -252,6 +252,37 @@ async function main() {
     String(hits.length));
   hits = await typeAndWait('');
   check('T8 清空关键词恢复全部', hits.length === 2, String(hits.length));
+
+  // ===== T10: 顶部快捷搜索（常显入口，输入即筛）=====
+  const quick = $('#trashQuickSearch');
+  check('T10 回收站顶部有快捷搜索框', !!quick);
+  check('T10 搜索框不默认隐藏', !!quick && quick.closest('[hidden]') === null,
+    String(!!quick && quick.closest('[hidden]') !== null));
+  check('T10 有高级筛选开关', !!$('#trashAdvancedToggle'));
+  const quickType = async value => {
+    quick.value = value;
+    quick.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await tick();
+    return $$('#trashList .review-card');
+  };
+  hits = await quickType('Dell');
+  check('T10 快捷搜索跨列命中品牌', hits.length === 1 && hits[0].textContent.includes('SN-DOWN'),
+    String(hits.length));
+  hits = await quickType('SN-*');
+  check('T10 快捷搜索支持通配符', hits.length === 2, String(hits.length));
+  hits = await quickType('SN-(DOWN|MANUAL)');
+  check('T10 快捷搜索支持正则', hits.length === 2, String(hits.length));
+  hits = await quickType('不存在的关键字');
+  check('T10 无命中时提示可清空', hits.length === 0 && $('#trashList').textContent.includes('没有匹配'),
+    $('#trashList').textContent.slice(0, 60));
+  hits = await quickType('');
+  check('T10 清空搜索恢复全部', hits.length === 2, String(hits.length));
+  // 高级筛选面板默认收起，点击后展开
+  check('T10 高级筛选面板默认收起', $('#trashSearchPanel').style.display !== 'flex');
+  $('#trashAdvancedToggle').onclick();
+  await tick();
+  check('T10 点击后展开高级筛选', $('#trashSearchPanel').style.display === 'flex',
+    $('#trashSearchPanel').style.display);
 
   // ===== T9: 回收站 → 上架请求（预填表单，不直接提交）=====
   const requestCard = $$('#trashList .review-card').find(c => c.textContent.includes('SN-DOWN'));
