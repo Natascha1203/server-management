@@ -1710,6 +1710,7 @@ def complete_rack_request(conn, row, user, server_data=None, takeover=False):
     final_serial = key
     displaced = []
     replaced = False
+    cleared_trash = 0
     if request_type == "上架":
         replacement = takeover_replacement(records, server_data or {}) if takeover else None
         checked = records_for_takeover_validation(records, server_data or {}, takeover)
@@ -1741,6 +1742,11 @@ def complete_rack_request(conn, row, user, server_data=None, takeover=False):
         else:
             records.append(normalized)
         write_records("servers", records)
+        # 上架落地后，回收站里同序列号的旧快照就作废了（同一台机器已回到正式表）：
+        # 留着会变成「已上架却还在回收站」的幽灵记录，下次上架还会撞序列号。
+        cleared_trash = conn.execute(
+            "DELETE FROM trash WHERE serial_number=?", (final_serial,)
+        ).rowcount
     elif request_type == "变更":
         current = next((item for item in records if item["序列号"] == key), None)
         if not current:
@@ -1794,6 +1800,8 @@ def complete_rack_request(conn, row, user, server_data=None, takeover=False):
     if replaced:
         # 同序列号原地覆盖：机器没下架，只是记录被新数据替换，不进回收站
         notes.append(f"同序列号 {final_serial} 已原地覆盖原记录")
+    if cleared_trash:
+        notes.append(f"回收站里同序列号的 {cleared_trash} 条旧记录已清除")
     message = f"服务器{request_type}具体实施已完成，已生成版本 {version_code}"
     if notes:
         message += "；" + "；".join(notes)

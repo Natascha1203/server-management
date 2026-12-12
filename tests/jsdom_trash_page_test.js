@@ -229,6 +229,51 @@ async function main() {
   $('#clearTrashFilterBtn').onclick();
   await tick();
 
+  // ===== T8: 搜索（默认「全部字段」，跨列匹配；通配符 / 正则；输入即筛）=====
+  row = $('#trashFilterRows .trash-filter-row');
+  const comboInput = row.querySelector('[data-combo]');
+  check('T8 默认字段是「全部字段」', comboInput.dataset.value === '全部字段', comboInput.dataset.value);
+  const patternInput = row.querySelector('[data-pattern]');
+  const typeAndWait = async value => {
+    patternInput.value = value;
+    patternInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await tick();
+    return $$('#trashList .review-card');
+  };
+  let hits = await typeAndWait('Dell');
+  check('T8 全部字段能跨列命中（品牌 Dell）', hits.length === 1 && hits[0].textContent.includes('SN-DOWN'),
+    String(hits.length));
+  hits = await typeAndWait('SN-D*');
+  check('T8 通配符 * 可用', hits.length === 1 && hits[0].textContent.includes('SN-DOWN'), String(hits.length));
+  hits = await typeAndWait('SN-(DOWN|MANUAL)');
+  check('T8 正则分组可用（输入即筛，不点查询）', hits.length === 2, String(hits.length));
+  hits = await typeAndWait('下架实施完成');
+  check('T8 能搜到删除元信息（删除原因）', hits.length === 1 && hits[0].textContent.includes('SN-DOWN'),
+    String(hits.length));
+  hits = await typeAndWait('');
+  check('T8 清空关键词恢复全部', hits.length === 2, String(hits.length));
+
+  // ===== T9: 回收站 → 上架请求（预填表单，不直接提交）=====
+  const requestCard = $$('#trashList .review-card').find(c => c.textContent.includes('SN-DOWN'));
+  requestCard.querySelector('[data-trash-expand-id]').onclick();
+  await tick();
+  const requestBtn = requestCard.querySelector('[data-trash-action="rack-request"]');
+  check('T9 卡片有「提交上架请求」按钮', !!requestBtn);
+  const beforePosts = requests.filter(r => r.url === '/api/rack-requests' && r.method === 'POST').length;
+  requestBtn.click();
+  await tick(40);
+  check('T9 点击后切到上下架请求页', $('#rackRequests').classList.contains('active'));
+  const rackForm = $('#rackRequestForm');
+  check('T9 请求类型为「上架」', rackForm.elements['请求类型'].value === '上架', rackForm.elements['请求类型'].value);
+  check('T9 序列号已带入', rackForm.elements['序列号'].value === 'SN-DOWN', rackForm.elements['序列号'].value);
+  check('T9 客户id 已带入', rackForm.elements['客户id'].value === '1', rackForm.elements['客户id'].value);
+  check('T9 客户名称已带入', rackForm.elements['客户名称'].value === '客户一', rackForm.elements['客户名称'].value);
+  check('T9 所在机房已带入', rackForm.elements['所在机房'].value === '机房A', rackForm.elements['所在机房'].value);
+  check('T9 品牌已带入', rackForm.elements['品牌'].value === 'Dell', rackForm.elements['品牌'].value);
+  check('T9 只预填、不自动提交',
+    requests.filter(r => r.url === '/api/rack-requests' && r.method === 'POST').length === beforePosts,
+    requests.filter(r => r.url === '/api/rack-requests').map(r => r.method + ' ' + r.url).join(' | '));
+
   console.log('RESULT: ' + passed + ' passed, ' + failures.length + ' failed');
   if (failures.length) {
     console.log(failures.map(f => '  FAIL ' + f).join('\n'));

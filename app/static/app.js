@@ -4,6 +4,8 @@ const SERVER_APPROVAL_HEADERS = ['序列号', '品牌', '型号', 'CPU型号', '
 const RACK_REVIEW_FILTER_FIELDS = ['序列号', '客户id', '客户名称', '所在机房'];
 // 回收站快照的筛选字段 = 服务器表全部列 + 删除元信息；与正式表/上下架请求一样按字段多选、条件「与」匹配
 const TRASH_EXTRA_FILTER_FIELDS = ['删除原因', '删除人', '删除时间'];
+// 不选字段直接搜：把整行快照（含删除元信息）拼起来匹配，省得先猜该搜哪一列
+const TRASH_ALL_FIELDS = '全部字段';
 const state = { entity: 'cabinets', records: [], meta: null, editing: null, pendingEditing: null, rackEditing: null, rackRequestStatus: 'pending', status: 'pending', reviewMode: 'allocation', stats: null, filters: [], sorts: [], reviewFilters: [], rackRequestFilters: [], changes: [], rackRequests: [], rackApprovalOptions: { rooms: [] }, rackSlotPick: {}, rackRequestExpanded: [], rackReviewExpanded: [], systemUsers: [], customerOptions: [], fieldOptions: {}, fieldOptionsAdmin: null, attachmentMap: {}, attachmentCounts: {}, attachmentModalSerial: '', trash: [], trashFilters: [], trashExpanded: [], trashCanManage: true, trashCanEdit: true, snapshots: [], statsFilters: { room: [], cabinet: [], serial: [], client: [] }, statsRegex: { room: false, cabinet: false, serial: false, client: false }, statsSelected: [], statsVisible: [] };
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -2205,16 +2207,33 @@ async function reviewRackRequest(id, action) {
    机房人员：只看本机房，可改信息与重新上架；永久删除与手动登记仍归管理人员。
    业务人员：只读本单位（归属单位）的记录，不能改信息 / 重新上架 / 登记 / 删除。 */
 
-// 回收站筛选字段：服务器整行字段（后端下发的 headers）+ 删除元信息，条件之间「与」
+// 回收站筛选字段：服务器整行字段（后端下发的 headers）+ 删除元信息，条件之间「与」；
+// 第一项「全部字段」= 不选列、直接搜整行（找东西时最常用，所以放默认位）
 function trashFilterFields() {
-  return [...trashHeaders(), ...TRASH_EXTRA_FILTER_FIELDS];
+  return [TRASH_ALL_FIELDS, ...trashHeaders(), ...TRASH_EXTRA_FILTER_FIELDS];
 }
 
 function renderTrashFilters() {
   const container = $('#trashFilterRows');
   if (!container) return;
   const rows = state.trashFilters.length ? state.trashFilters : [{ field: trashFilterFields()[0], pattern: '' }];
-  container.innerHTML = rows.map((filter, index) => `<div class="filter-row trash-filter-row" data-index="${index}">${fieldComboHtml(filter.field, trashFilterFields())}<input data-pattern value="${esc(filter.pattern || '')}" placeholder="输入筛选内容"><button class="mini delete" type="button" onclick="removeTrashFilter(${index})">删除</button></div>`).join('');
+  container.innerHTML = rows.map((filter, index) => `<div class="filter-row trash-filter-row" data-index="${index}">${fieldComboHtml(filter.field, trashFilterFields())}<input data-pattern value="${esc(filter.pattern || '')}" placeholder="输入筛选内容（支持 * ? 与正则）"><button class="mini delete" type="button" onclick="removeTrashFilter(${index})">删除</button></div>`).join('');
+  bindTrashFilterInputs();
+}
+
+// 输入即筛：不用先点「查询」，边打字边收窄结果；输入框本身不重建，焦点不会丢
+function bindTrashFilterInputs() {
+  $$('#trashFilterRows [data-pattern]').forEach(input => {
+    if (input.dataset.bound) return;
+    input.dataset.bound = '1';
+    input.addEventListener('input', () => renderTrash());
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        renderTrash();
+      }
+    });
+  });
 }
 
 function collectTrashFilters() {
@@ -2225,17 +2244,32 @@ function collectTrashFilters() {
   }).filter(item => item.field && item.pattern);
 }
 
+// 「全部字段」= 整行快照（序列号/客户/机柜机位/IP…）+ 删除原因/人/时间，一并匹配
 function trashSearchValue(item, field) {
+  if (field === TRASH_ALL_FIELDS) {
+    const parts = trashHeaders().map(name => String(item[name] ?? ''));
+    parts.push(String(item.reason ?? ''), String(item.deleted_by ?? ''), String(item.deleted_at ?? ''));
+    return parts.join('\n');
+  }
   const aliases = { '删除原因': 'reason', '删除人': 'deleted_by', '删除时间': 'deleted_at' };
   const key = aliases[field] || field;
   return String(item[key] ?? '');
+}
+
+// 纯文本按子串（忽略大小写）；带 * ? 或正则语法时按模式匹配，与机柜统计页体验保持一致
+function trashPatternMatch(value, pattern) {
+  const text = String(value ?? '');
+  const raw = String(pattern ?? '');
+  if (!raw) return true;
+  if (STATS_PATTERN_SYNTAX.test(raw)) return statsRegexTest(text, raw);
+  return text.toLowerCase().includes(raw.toLowerCase());
 }
 
 function filteredTrash() {
   const filters = collectTrashFilters();
   state.trashFilters = filters;
   if (!filters.length) return state.trash;
-  return state.trash.filter(item => filters.every(f => trashSearchValue(item, f.field).includes(f.pattern)));
+  return state.trash.filter(item => filters.every(f => trashPatternMatch(trashSearchValue(item, f.field), f.pattern)));
 }
 
 window.removeTrashFilter = index => {
@@ -2287,6 +2321,12 @@ function canEditTrash() {
   return state.trashCanEdit !== false;
 }
 
+// 回收站里的机器可以重新发起上架申请（走审批流），而不是直接写回正式表；
+// 有提交上下架请求权限的人都能用（管理人员 / 业务人员），机房人员走「重新上架」。
+function canRequestFromTrash() {
+  return hasCapability('submit_rack_request');
+}
+
 function trashCard(item) {
   const serial = item.serial_number || item['序列号'] || '';
   const customer = item['客户名称'] || item['客户id'] || '';
@@ -2295,17 +2335,21 @@ function trashCard(item) {
   const expanded = state.trashExpanded.includes(item.id);
   const head = `<div class="review-top rack-request-head" data-trash-expand-id="${esc(item.id)}" title="点击展开/收起">${manual ? '<span class="tag">手动登记</span>' : ''}<strong>${esc(serial)}</strong><span class="muted">${esc(location || '未记录位置')}</span>${customer ? `<span class="muted">· ${esc(customer)}</span>` : ''}<span class="review-time">${esc(item.deleted_at || '')}${item.deleted_by ? ' · ' + esc(item.deleted_by) : ''}</span><span class="rack-caret">${expanded ? '▾' : '▸'}</span></div>`;
 
-  // 只读视图（业务人员）：只展示整行快照，没有可编辑表单和任何操作按钮
+  // 只读视图（业务人员）：只展示整行快照，没有可编辑表单；但本单位的机器可以发起上架申请
   if (!canEditTrash()) {
     const readonly = manual
       ? '<div class="diff compact"><div class="diff-box"><b>手动登记</b><p class="muted">这条记录信息尚未补齐。</p></div></div>'
       : `<div class="diff compact"><div class="diff-box">${trashDetails(item)}</div></div>`;
+    const requestBtn = canRequestFromTrash()
+      ? '<button class="btn primary" type="button" data-trash-action="rack-request">提交上架请求</button>'
+      : '';
     const body = `<div class="rack-request-body"${expanded ? '' : ' hidden'}>
       ${readonly}
       ${item.reason ? `<p class="muted">来源：${esc(item.reason)}</p>` : ''}
-      <p class="muted">当前账号对回收站为只读权限，如需修改或重新上架请联系管理人员或机房人员。</p>
+      <div class="review-actions wide">${requestBtn}</div>
+      <p class="muted">当前账号对回收站为只读权限，如需修改或重新上架请联系管理人员或机房人员。${requestBtn ? '「提交上架请求」会先带入这台机器的信息，由你确认后走审批。' : ''}</p>
     </div>`;
-    return `<article class="review-card rack-request-card">${head}${body}</article>`;
+    return `<article class="review-card rack-request-card" data-trash-id="${esc(item.id)}">${head}${body}</article>`;
   }
 
   const inputs = trashHeaders().map(field => trashFieldInput(field, item)).join('');
@@ -2315,9 +2359,12 @@ function trashCard(item) {
   const purgeBtn = canPurgeTrash()
     ? '<button class="btn danger" type="button" data-trash-action="purge">永久删除</button>'
     : '';
+  const requestBtn = canRequestFromTrash()
+    ? '<button class="btn" type="button" data-trash-action="rack-request">提交上架请求</button>'
+    : '';
   const hint = canPurgeTrash()
-    ? '「保存修改」只更新回收站里的这条记录，不会上架；「重新上架」才写回服务器表，并校验客户已登记、机房机柜机位在范围内、机位与 IP 未被占用。改序列号时该序列号的资料附件会一起迁到新序列号。永久删除会连带清掉资料附件，不可恢复。'
-    : '「保存修改」只更新回收站里的这条记录，不会上架；「重新上架」才写回服务器表，并校验客户已登记、机房机柜机位在范围内、机位与 IP 未被占用。冲突时请先补登客户或腾出机位。';
+    ? '「保存修改」只更新回收站里的这条记录，不会上架；「重新上架」立即写回服务器表（校验客户已登记、机房机柜机位在范围内、机位与 IP 未占用），不走审批；「提交上架请求」则把信息带入上下架请求、走审批流。改序列号时该序列号的资料附件会一起迁到新序列号。永久删除会连带清掉资料附件，不可恢复。'
+    : '「保存修改」只更新回收站里的这条记录，不会上架；「重新上架」立即写回服务器表（校验客户已登记、机房机柜机位在范围内、机位与 IP 未占用），不走审批；「提交上架请求」则把信息带入上下架请求、走审批流。冲突时请先补登客户或腾出机位。';
   const body = `<div class="rack-request-body"${expanded ? '' : ' hidden'}>
     ${recordBlock}
     ${item.reason ? `<p class="muted">来源：${esc(item.reason)}</p>` : ''}
@@ -2326,12 +2373,13 @@ function trashCard(item) {
       <div class="review-actions wide">
         <button class="btn" type="button" data-trash-action="save">保存修改</button>
         <button class="btn primary" type="button" data-trash-action="restore">重新上架</button>
+        ${requestBtn}
         ${purgeBtn}
       </div>
     </div>
     <p class="muted">${hint}</p>
   </div>`;
-  return `<article class="review-card rack-request-card">${head}${body}</article>`;
+  return `<article class="review-card rack-request-card" data-trash-id="${esc(item.id)}">${head}${body}</article>`;
 }
 
 function renderTrash() {
@@ -2365,12 +2413,15 @@ function bindTrashActions() {
     };
   });
   $$('#trashList [data-trash-action]').forEach(button => {
-    const id = button.closest('[data-trash-restore]')?.dataset.trashRestore;
+    // 编辑视图的操作按钮在 [data-trash-restore] 里，只读视图没有表单，统一从卡片取 id
+    const card = button.closest('[data-trash-id]');
+    const id = card?.dataset.trashId || button.closest('[data-trash-restore]')?.dataset.trashRestore;
     if (!id) return;
     const action = button.dataset.trashAction;
     button.onclick = () => {
       if (action === 'restore') return restoreTrashItem(id, button);
       if (action === 'save') return saveTrashItem(id, button);
+      if (action === 'rack-request') return prefillRackRequestFromTrash(id);
       return purgeTrashItem(id);
     };
   });
@@ -2472,6 +2523,36 @@ async function restoreTrashItem(id, button) {
   } catch (e) {
     toast(e.message, true);
   }
+}
+
+// 回收站 → 上架请求：把这台机器的信息带进「上下架请求」表单并跳过去，
+// 用户确认（或补齐是否重装系统 / 初始密码）后照常提交，走审批流。
+// 这里不写正式表、也不删回收站记录——上架实施完成后，后端会清掉同序列号的快照。
+const TRASH_TO_RACK_FIELDS = ['序列号', '品牌', '型号', 'CPU型号', '网卡', '服务器成本(万)', '资源申请编号', '是否液冷', '客户id', '客户名称', '所在机房', '防火墙白名单', '备注'];
+
+function prefillRackRequestFromTrash(id) {
+  const item = (state.trash || []).find(row => row.id === id);
+  if (!item) return;
+  const navBtn = document.querySelector('.nav-item[data-page="rackRequests"]');
+  if (navBtn) openPage(navBtn);
+  resetRackRequestForm();
+  const form = $('#rackRequestForm');
+  if (!form) return;
+  form.elements['请求类型'].value = '上架';
+  TRASH_TO_RACK_FIELDS.forEach(name => {
+    const field = form.elements[name];
+    if (field) field.value = item[name] ?? '';
+  });
+  // 多值标签字段（接入行情 / 接入柜台）是 hidden input + 标签块，直接赋值不生效
+  RACK_TAG_FIELDS.forEach(field => {
+    const box = form.querySelector(`[data-tag-field="${field}"]`);
+    if (box) setTags(box, splitTags(item[field]));
+  });
+  syncRackOffFieldLocks();
+  bindCustomerInputs(form);
+  const serial = item['序列号'] || item.serial_number || '';
+  try { form.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {}
+  toast(`已带入回收站里的 ${serial}，确认信息后提交上架请求`);
 }
 
 async function purgeTrashItem(id) {

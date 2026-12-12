@@ -97,10 +97,23 @@ const code = [
   extractBlock('function trashDetails('),
   extractBlock('function canPurgeTrash('),
   extractBlock('function canEditTrash('),
+  // 回收站 → 上架请求按钮的显示条件：有 submit_rack_request 权限才渲染
+  'const APP_CAPABILITIES = ["submit_rack_request"];',
+  extractBlock('function hasCapability('),
+  extractBlock('function canRequestFromTrash('),
+  extractLine('const TRASH_ALL_FIELDS'),
   extractBlock('function trashFilterFields('),
   extractBlock('function collectTrashFilters('),
   extractBlock('function trashSearchValue('),
+  extractBlock('function trashPatternMatch('),
   extractBlock('function filteredTrash('),
+  // 回收站筛选复用统计页的模式匹配（* ? 与正则语法）
+  extractLine('const STATS_REGEX_SYNTAX'),
+  extractLine('const STATS_GLOB_CHARS'),
+  extractBlock('function statsGlobToRegex('),
+  extractBlock('function statsRegexSource('),
+  extractBlock('function statsRegexTest('),
+  extractLine('const STATS_PATTERN_SYNTAX'),
   extractBlock('function trashCard('),
   // 回收站表单渲染后会调 bindCustomerInputs；这个用例只关心结构，桩掉即可
   'var bindCustomerInputs = () => {};',
